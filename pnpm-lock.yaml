@@ -54,6 +54,9 @@ importers:
       '@arc-dvp/core':
         specifier: workspace:*
         version: link:../core
+      '@arc-dvp/ledger':
+        specifier: workspace:*
+        version: link:../ledger
       viem:
         specifier: ^2.21.0
         version: 2.58.8(typescript@5.9.3)
