@@ -60,6 +60,8 @@ const dec = (v: bigint): string => v.toString(10);
 const hexOf = (b: Buffer): Hex => `0x${b.toString('hex')}`;
 const HOLDER_CLASSES: readonly AccountClass[] = ['HOLDER_AVAILABLE', 'HOLDER_FROZEN'];
 const NON_NEGATIVE_CLASSES: readonly AccountClass[] = ['HOLDER_AVAILABLE', 'HOLDER_FROZEN', 'SETTLEMENT_CONTRACT'];
+/** Classes that never hold tTBILL: a non-zero tTBILL balance in one of them is a break. */
+const NON_HOLDER_CLASSES: readonly AccountClass[] = ['EXTERNAL_CASH', 'EXTERNAL_NATIVE', 'SETTLEMENT_CONTRACT'];
 
 /**
  * A short, storable description of an error: its name, a short code if it has one, and where it happened.
@@ -283,6 +285,7 @@ type Checks = {
   trialBalance: { ok: boolean };
   noNegativeBalances: { ok: boolean };
   suspense: { ok: boolean };
+  nonHolderToken: { ok: boolean };
 };
 
 const FAILED_CHECKS = (): Checks => ({
@@ -293,6 +296,7 @@ const FAILED_CHECKS = (): Checks => ({
   trialBalance: { ok: false },
   noNegativeBalances: { ok: false },
   suspense: { ok: false },
+  nonHolderToken: { ok: false },
 });
 
 function holderSet(ledger: LedgerSnapshot): Address[] {
@@ -306,7 +310,7 @@ function sumOf(ledger: LedgerSnapshot, pred: (a: LedgerAccount) => boolean): big
 }
 
 /**
- * The seven checks over one ledger snapshot and one chain state, both at B. Pure. `holders` is the
+ * The eight checks over one ledger snapshot and one chain state, both at B. Pure. `holders` is the
  * ledger holder set (holderSet()); `onchain.holders` must hold an entry for each of them.
  */
 export function compareAtBlock(ledger: LedgerSnapshot, onchain: ChainState, holders: Address[], cfg: Config, B: bigint) {
@@ -437,6 +441,15 @@ export function compareAtBlock(ledger: LedgerSnapshot, onchain: ChainState, hold
   }
   const suspenseOk = ran(mark);
 
+  // 8. tTBILL only lives in holder classes, ISSUANCE and SUSPENSE: any other class holding it is a break.
+  mark = diffs.length;
+  for (const a of ledger.accounts) {
+    if (a.asset === 'TTBILL' && NON_HOLDER_CLASSES.includes(a.cls) && a.balance !== 0n) {
+      add({ check: 'nonHolderToken', field: 'balance', class: a.cls, ...(a.wallet === null ? {} : { wallet: a.wallet }), onchain: null, ledger: dec(a.balance) });
+    }
+  }
+  const nonHolderOk = ran(mark);
+
   const checks: Checks = {
     totalSupply: { ok: supplyOk },
     holders: { ok: holdersOk, checked: holders.length },
@@ -445,6 +458,7 @@ export function compareAtBlock(ledger: LedgerSnapshot, onchain: ChainState, hold
     trialBalance: { ok: trialOk },
     noNegativeBalances: { ok: negOk },
     suspense: { ok: suspenseOk },
+    nonHolderToken: { ok: nonHolderOk },
   };
   return { diffs, warnings, checks, ledgerSupply };
 }

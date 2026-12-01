@@ -164,6 +164,7 @@ describe('runReconcile', () => {
       trialBalance: { ok: true },
       noNegativeBalances: { ok: true },
       suspense: { ok: true },
+      nonHolderToken: { ok: true },
     });
     expect(s.rpc_endpoint).toBe(redactRpcUrl(chain.rpcUrl));
     expect(s.run_id).toBe('recon-test');
@@ -458,6 +459,20 @@ describe('runReconcile', () => {
     const s = await snapshot(r.snapshotId);
     expect(s.diff_payload!.diffs).toEqual([{ check: 'suspense', asset: 'USDC', field: 'balance', onchain: null, ledger: '3' }]);
     expect(Object.entries(s.checks).filter(([, v]) => !v.ok).map(([k]) => k)).toEqual(['suspense']);
+  });
+
+  it('tTBILL booked to a non-holder class (HOLDER_AVAILABLE -> EXTERNAL_CASH) is a BREAK on nonHolderToken', async () => {
+    const [a] = await populate();
+    await sync();
+    const B = (await lastCheckpoint()).block;
+    await adjust({ cls: 'HOLDER_AVAILABLE', wallet: a }, { cls: 'EXTERNAL_CASH', wallet: a }, 2n, B);
+    const r = await reconcile();
+    expect(r.status).toBe('BREAK');
+    const s = await snapshot(r.snapshotId);
+    expect(s.diff_payload!.diffs!.filter((d) => d.check === 'nonHolderToken')).toEqual([
+      { check: 'nonHolderToken', field: 'balance', class: 'EXTERNAL_CASH', wallet: getAddress(a), onchain: null, ledger: '2' },
+    ]);
+    expect(s.checks['nonHolderToken']).toEqual({ ok: false });
   });
 
   it('block B hash changing between the first and the second fetch -> ERROR (BlockHashMismatch)', async () => {

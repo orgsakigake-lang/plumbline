@@ -61,3 +61,40 @@ describe('compareAtBlock', () => {
     expect(r.diffs).toEqual([]);
   });
 });
+
+describe('compareAtBlock: nonHolderToken', () => {
+  const base = ledger().accounts;
+  it.each(['EXTERNAL_CASH', 'EXTERNAL_NATIVE', 'SETTLEMENT_CONTRACT'] as const)('a non-zero TTBILL %s account is a BREAK', (cls) => {
+    const wallet = cls === 'EXTERNAL_NATIVE' ? null : W;
+    const r = compareAtBlock(
+      ledger({ accounts: [...base, { cls, asset: 'TTBILL', wallet, balance: 4n }, { cls: 'SUSPENSE', asset: 'TTBILL', wallet: null, balance: -4n }] }),
+      onchain(),
+      [W],
+      cfg,
+      7n,
+    );
+    expect(r.diffs.filter((d) => d.check === 'nonHolderToken')).toEqual([
+      { check: 'nonHolderToken', field: 'balance', class: cls, ...(wallet === null ? {} : { wallet }), onchain: null, ledger: '4' },
+    ]);
+    expect(r.checks.nonHolderToken).toEqual({ ok: false });
+  });
+
+  it('zero-balance TTBILL non-holder accounts and non-zero USDC ones pass', () => {
+    const r = compareAtBlock(
+      ledger({
+        accounts: [
+          ...base,
+          { cls: 'EXTERNAL_CASH', asset: 'TTBILL', wallet: W, balance: 0n },
+          { cls: 'EXTERNAL_CASH', asset: 'USDC', wallet: W, balance: 9n },
+          { cls: 'SETTLEMENT_CONTRACT', asset: 'USDC_NATIVE', wallet: SETTLEMENT, balance: 0n },
+        ],
+      }),
+      onchain(),
+      [W],
+      cfg,
+      7n,
+    );
+    expect(r.diffs.filter((d) => d.check === 'nonHolderToken')).toEqual([]);
+    expect(r.checks.nonHolderToken).toEqual({ ok: true });
+  });
+});
