@@ -98,32 +98,44 @@ async function populate(): Promise<[Address, Address, Address]> {
 
 const bytes = (a: Address): Buffer => Buffer.from(a.slice(2), 'hex');
 
-async function accountId(cls: string, wallet: Address | null, block: bigint): Promise<string> {
+async function accountId(cls: string, wallet: Address | null, block: bigint, asset = 1): Promise<string> {
   await t.db.query(
-    `INSERT INTO ledger_accounts (chain_id, asset_id, class, wallet, opened_at_block) VALUES ($1, 1, $2, $3, $4) ON CONFLICT DO NOTHING`,
-    [String(chain.chainId), cls, wallet === null ? null : bytes(wallet), block.toString()],
+    `INSERT INTO ledger_accounts (chain_id, asset_id, class, wallet, opened_at_block) VALUES ($1, $5, $2, $3, $4) ON CONFLICT DO NOTHING`,
+    [String(chain.chainId), cls, wallet === null ? null : bytes(wallet), block.toString(), asset],
   );
   const r = await t.db.query<{ account_id: string }>(
-    'SELECT account_id FROM ledger_accounts WHERE chain_id = $1 AND asset_id = 1 AND class = $2 AND wallet IS NOT DISTINCT FROM $3::bytea',
-    [String(chain.chainId), cls, wallet === null ? null : bytes(wallet)],
+    'SELECT account_id FROM ledger_accounts WHERE chain_id = $1 AND asset_id = $4 AND class = $2 AND wallet IS NOT DISTINCT FROM $3::bytea',
+    [String(chain.chainId), cls, wallet === null ? null : bytes(wallet), asset],
   );
   return r.rows[0]!.account_id;
 }
 
-/** A balanced MANUAL ADJUSTMENT of tTBILL at block `block`: DEBIT `from` / CREDIT `to` (holder classes are credit-normal). */
-async function adjust(from: { cls: string; wallet: Address | null }, to: { cls: string; wallet: Address | null }, amount: bigint, block: bigint) {
-  const debit = await accountId(from.cls, from.wallet, block);
-  const credit = await accountId(to.cls, to.wallet, block);
+/**
+ * A balanced MANUAL ADJUSTMENT at block `block`: DEBIT `from` / CREDIT `to` in asset `asset` (1 tTBILL,
+ * 2 USDC, 3 USDC_NATIVE). Holder-side classes are credit-normal, ISSUANCE debit-normal.
+ */
+async function adjust(
+  from: { cls: string; wallet: Address | null },
+  to: { cls: string; wallet: Address | null },
+  amount: bigint,
+  block: bigint,
+  asset = 1,
+) {
+  const debit = await accountId(from.cls, from.wallet, block, asset);
+  const credit = await accountId(to.cls, to.wallet, block, asset);
   await t.db.tx(async (c) => {
     const e = await c.query<{ entry_id: string }>(
       `INSERT INTO journal_entries (chain_id, source, entry_type, block_number, memo) VALUES ($1, 'MANUAL', 'ADJUSTMENT', $2, 'test adjustment') RETURNING entry_id`,
       [String(chain.chainId), block.toString()],
     );
     const id = e.rows[0]!.entry_id;
-    await c.query(`INSERT INTO journal_postings (entry_id, account_id, asset_id, direction, amount) VALUES ($1, $2, 1, 'DEBIT', $3)`, [id, debit, amount.toString()]);
-    await c.query(`INSERT INTO journal_postings (entry_id, account_id, asset_id, direction, amount) VALUES ($1, $2, 1, 'CREDIT', $3)`, [id, credit, amount.toString()]);
+    await c.query(`INSERT INTO journal_postings (entry_id, account_id, asset_id, direction, amount) VALUES ($1, $2, $4, 'DEBIT', $3)`, [id, debit, amount.toString(), asset]);
+    await c.query(`INSERT INTO journal_postings (entry_id, account_id, asset_id, direction, amount) VALUES ($1, $2, $4, 'CREDIT', $3)`, [id, credit, amount.toString(), asset]);
   });
 }
+
+/** chain.client with some methods replaced. */
+const wrap = (over: Partial<PublicClient>): PublicClient => ({ ...chain.client, ...over }) as PublicClient;
 
 /** A client whose every request is answered by `request` (and a transport-level call log). */
 function stubClient(request: EIP1193RequestFn): PublicClient {
@@ -151,6 +163,7 @@ describe('runReconcile', () => {
       settlements: { ok: true },
       trialBalance: { ok: true },
       noNegativeBalances: { ok: true },
+      suspense: { ok: true },
     });
     expect(s.rpc_endpoint).toBe(redactRpcUrl(chain.rpcUrl));
     expect(s.run_id).toBe('recon-test');
@@ -168,6 +181,7 @@ describe('runReconcile', () => {
     const onchain = await chain.balanceOf(a);
     expect(s.diff_payload!.diffs).toEqual([
       { check: 'holders', wallet: getAddress(a), field: 'balance', onchain: onchain.toString(), ledger: (onchain - 1n).toString() },
+      { check: 'suspense', asset: 'TTBILL', field: 'balance', onchain: null, ledger: '1' },
     ]);
     expect(s.diff_payload!.block).toBe(B.toString());
     expect(s.diff_payload!.blockHash).toBe((await lastCheckpoint()).hash);
@@ -258,19 +272,24 @@ describe('runReconcile', () => {
     expect(await gate()).toBe('CLOSED');
   });
 
-  it('all RPC endpoints failing -> ERROR snapshot, gate CLOSED', async () => {
+  it('all RPC endpoints failing -> ERROR snapshot (NoRpcEndpoint), gate CLOSED, only redacted endpoints stored', async () => {
     await populate();
     await sync();
-    const dead = (port: number): Client => ({
-      client: createPublicClient({ transport: http(`http://127.0.0.1:${port}`, { retryCount: 0 }) }) as PublicClient,
-      endpoint: `http://127.0.0.1:${port}`,
-    });
+    const dead = (port: number): Client => {
+      const url = `http://127.0.0.1:${port}/v2/DEADKEY${port}`;
+      return { client: createPublicClient({ transport: http(url, { retryCount: 0 }) }) as PublicClient, endpoint: redactRpcUrl(url) };
+    };
     const r = await reconcile({ clients: [dead(1), dead(9)] });
     expect(r.status).toBe('ERROR');
     const s = await snapshot(r.snapshotId);
     expect(s.status).toBe('ERROR');
-    expect(s.diff_payload!.error!.kind).toBeTruthy();
-    expect(s.diff_payload!.error!.message).toContain('127.0.0.1:9');
+    const err = s.diff_payload!.error as { kind: string; message: string; attempts: { endpoint: string; kind: string }[] };
+    expect(err.kind).toBe('NoRpcEndpoint');
+    expect(err.message).toContain('127.0.0.1:9');
+    expect(err.attempts.map((a) => a.endpoint)).toEqual(['http://127.0.0.1:1', 'http://127.0.0.1:9']);
+    expect(['http://127.0.0.1:1', 'http://127.0.0.1:9']).toContain(s.rpc_endpoint);
+    expect(JSON.stringify(s)).not.toContain('DEADKEY');
+    expect(JSON.stringify(s)).not.toContain('/v2/');
     expect(await gate()).toBe('CLOSED');
   });
 
@@ -289,9 +308,11 @@ describe('runReconcile', () => {
     await populate();
     await sync();
     const url = 'https://rpc.example.com/v2/SECRETKEY';
-    const leaky = stubClient(async () => {
+    // Answers eth_chainId (so it passes verification), then fails every read with a keyed URL in the message.
+    const leaky = stubClient((async ({ method }: { method: string }) => {
+      if (method === 'eth_chainId') return `0x${chain.chainId.toString(16)}`;
       throw new Error(`request to ${url} failed: 503`);
-    });
+    }) as EIP1193RequestFn);
     const r = await reconcile({ clients: [{ client: leaky, endpoint: redactRpcUrl(url) }] });
     expect(r.status).toBe('ERROR');
     const s = await snapshot(r.snapshotId);
@@ -395,5 +416,187 @@ describe('runReconcile', () => {
     expect(r).toMatchObject({ status: 'MATCH' });
     const res = r as ReconResult;
     expect(res.warnings.some((w) => w.includes('127.0.0.1:1'))).toBe(true);
+  });
+
+  it('unknown holder offset by ISSUANCE -> SUSPENSE: BREAK on totalSupply/holderSum and on suspense', async () => {
+    // State built by indexing normally with a classifier that drops the MINT to wallet d (the ledger never
+    // hears of d), then a MANUAL ISSUANCE -> SUSPENSE adjustment that makes ledger issuance equal totalSupply.
+    const [a] = await populate();
+    const d = chain.holders[3]!.address;
+    await chain.registerIdentity(d);
+    await chain.mint(d, 7n * E6);
+    const dropMintToD = (e: ChainEventRow[], c: Config): ClassifiedTx => {
+      const out = classifyTransaction(e, c);
+      return { ...out, entries: out.entries.filter((x) => !(x.entryType === 'MINT' && x.postings.some((p) => p.account.wallet === d))) };
+    };
+    await sync({}, dropMintToD);
+    const B = (await lastCheckpoint()).block;
+    await adjust({ cls: 'ISSUANCE', wallet: null }, { cls: 'SUSPENSE', wallet: null }, 7n * E6, B);
+    const r = await reconcile();
+    expect(r.status).toBe('BREAK');
+    const s = await snapshot(r.snapshotId);
+    const supply = await chain.totalSupply();
+    expect(s.onchain_total_supply).toBe(supply.toString());
+    expect(s.ledger_total_supply).toBe(supply.toString());
+    expect(s.diff_payload!.diffs).toEqual([
+      { check: 'totalSupply', field: 'holderSum', onchain: supply.toString(), ledger: (supply - 7n * E6).toString() },
+      { check: 'suspense', asset: 'TTBILL', field: 'balance', onchain: null, ledger: (7n * E6).toString() },
+    ]);
+    expect(s.checks['totalSupply']).toEqual({ ok: false });
+    expect(s.checks['suspense']).toEqual({ ok: false });
+    expect(s.checks['holders']).toEqual({ ok: true, checked: 3 });
+    expect(a).toBeDefined();
+  });
+
+  it('a pure suspense balance (USDC EXTERNAL_CASH -> SUSPENSE) is a BREAK on check "suspense" only', async () => {
+    const [, b] = await populate();
+    await sync();
+    const B = (await lastCheckpoint()).block;
+    await adjust({ cls: 'EXTERNAL_CASH', wallet: b }, { cls: 'SUSPENSE', wallet: null }, 3n, B, 2);
+    const r = await reconcile();
+    expect(r.status).toBe('BREAK');
+    const s = await snapshot(r.snapshotId);
+    expect(s.diff_payload!.diffs).toEqual([{ check: 'suspense', asset: 'USDC', field: 'balance', onchain: null, ledger: '3' }]);
+    expect(Object.entries(s.checks).filter(([, v]) => !v.ok).map(([k]) => k)).toEqual(['suspense']);
+  });
+
+  it('block B hash changing between the first and the second fetch -> ERROR (BlockHashMismatch)', async () => {
+    await populate();
+    await sync();
+    const cp = await lastCheckpoint();
+    let n = 0;
+    const flaky = wrap({
+      getBlock: (async (args: never) => {
+        const blk = await chain.client.getBlock(args);
+        n += 1;
+        return n === 1 ? blk : { ...blk, hash: `0x${'ab'.repeat(32)}` };
+      }) as unknown as PublicClient['getBlock'],
+    });
+    const r = await reconcile({ clients: [{ client: flaky, endpoint: 'http://flaky' }] });
+    expect(n).toBe(2);
+    expect(r.status).toBe('ERROR');
+    const s = await snapshot(r.snapshotId);
+    expect(s.diff_payload!.error!.kind).toBe('BlockHashMismatch');
+    expect(s.diff_payload!.diffs).toEqual([{ check: 'blockHash', field: 'blockHash', onchain: `0x${'ab'.repeat(32)}`, ledger: cp.hash }]);
+    expect(s.onchain_total_supply).toBeNull();
+  });
+
+  it('an injected client on the wrong chain id is skipped and noted; alone it yields ERROR', async () => {
+    await populate();
+    await sync();
+    const wrong = wrap({ getChainId: async () => 1 });
+    const r = await reconcile({ clients: [{ client: wrong, endpoint: 'http://wrong-chain' }, ...local()] });
+    expect(r.status).toBe('MATCH');
+    expect(r.warnings).toEqual(['RPC endpoint http://wrong-chain skipped: ChainIdMismatchError']);
+    expect((await snapshot(r.snapshotId)).rpc_endpoint).toBe(redactRpcUrl(chain.rpcUrl));
+    const alone = await reconcile({ clients: [{ client: wrong, endpoint: 'http://wrong-chain' }] });
+    expect(alone.status).toBe('ERROR');
+    const s = await snapshot(alone.snapshotId);
+    expect(s.diff_payload!.error).toMatchObject({ kind: 'NoRpcEndpoint', attempts: [{ endpoint: 'http://wrong-chain', kind: 'ChainIdMismatchError' }] });
+  });
+
+  it('a HOLDER_AVAILABLE account with a NULL wallet is reported (check "holders", field "nullWallet")', async () => {
+    await populate();
+    await sync();
+    const B = (await lastCheckpoint()).block;
+    await accountId('HOLDER_AVAILABLE', null, B);
+    const r = await reconcile();
+    expect(r.status).toBe('BREAK');
+    const s = await snapshot(r.snapshotId);
+    expect(s.diff_payload!.diffs).toEqual([
+      { check: 'holders', asset: 'TTBILL', class: 'HOLDER_AVAILABLE', field: 'nullWallet', onchain: null, ledger: '0' },
+    ]);
+    expect(s.checks['holders']).toEqual({ ok: false, checked: 3 });
+  });
+
+  it('DvP entries whose settlement is CANCELLED -> BREAK on "settlements"', async () => {
+    await populate();
+    const cancel = (e: ChainEventRow[], c: Config): ClassifiedTx => {
+      const out = classifyTransaction(e, c);
+      return { ...out, settlements: out.settlements.map((x) => ({ ...x, status: 'CANCELLED' as const, tokenAmount: null, usdcAmount: null })) };
+    };
+    await sync({}, cancel);
+    const r = await reconcile();
+    expect(r.status).toBe('BREAK');
+    const s = await snapshot(r.snapshotId);
+    const st = await t.db.query<{ settlement_id: Buffer; status: string }>('SELECT settlement_id, status FROM settlements');
+    expect(st.rows[0]!.status).toBe('CANCELLED');
+    const id = `0x${st.rows[0]!.settlement_id.toString('hex')}`;
+    expect(s.diff_payload!.diffs).toEqual([
+      { check: 'settlements', settlementId: id, field: 'deliveryEntries', onchain: '0', ledger: '1' },
+      { check: 'settlements', settlementId: id, field: 'paymentEntries', onchain: '0', ledger: '1' },
+    ]);
+  });
+
+  it('a SETTLED settlement with two delivery entries -> BREAK on "settlements"', async () => {
+    const [a, b] = await populate();
+    await chain.transfer(chain.holders[1]!, a, 1n * E6); // a plain transfer, relabelled below as a second delivery
+    let settlementId: Hex | null = null;
+    const relabel = (e: ChainEventRow[], c: Config): ClassifiedTx => {
+      const out = classifyTransaction(e, c);
+      if (out.settlements[0] !== undefined) settlementId = out.settlements[0].settlementId;
+      if (settlementId === null || out.settlements.length > 0) return out;
+      return { ...out, entries: out.entries.map((x) => (x.entryType === 'TRANSFER' ? { ...x, entryType: 'DVP_DELIVERY' as const, settlementId } : x)) };
+    };
+    await sync({}, relabel);
+    const r = await reconcile();
+    expect(r.status).toBe('BREAK');
+    const s = await snapshot(r.snapshotId);
+    expect(s.diff_payload!.diffs).toEqual([{ check: 'settlements', settlementId, field: 'deliveryEntries', onchain: '1', ledger: '2' }]);
+    expect(b).toBeDefined();
+  });
+
+  it('a MANUAL adjustment driving a holder account negative -> BREAK on "noNegativeBalances"', async () => {
+    const [, , c] = await populate();
+    await sync();
+    const B = (await lastCheckpoint()).block;
+    const before = await chain.balanceOf(c);
+    await adjust({ cls: 'HOLDER_AVAILABLE', wallet: c }, { cls: 'HOLDER_FROZEN', wallet: c }, before + 1n, B);
+    const r = await reconcile();
+    expect(r.status).toBe('BREAK');
+    const s = await snapshot(r.snapshotId);
+    expect(s.diff_payload!.diffs).toContainEqual({
+      check: 'noNegativeBalances', wallet: getAddress(c), asset: 'TTBILL', class: 'HOLDER_AVAILABLE', field: 'balance', onchain: null, ledger: '-1',
+    });
+    expect(s.checks['noNegativeBalances']).toEqual({ ok: false });
+  });
+
+  describe('with a native transfer log (Arc mode): eth_getBalance(settlement) vs ledger SETTLEMENT_CONTRACT / USDC_NATIVE', () => {
+    const NATIVE = getAddress('0xfffffffffffffffffffffffffffffffffffffffe');
+    const nativeClient = (value: bigint): Client[] => [
+      {
+        client: wrap({
+          getBalance: (async (args: { address: Address; blockNumber?: bigint }) =>
+            getAddress(args.address) === chain.addresses.settlement ? value : chain.client.getBalance(args)) as unknown as PublicClient['getBalance'],
+        }),
+        endpoint: 'http://native',
+      },
+    ];
+    const native = async (onchain: bigint, ledger: bigint) => {
+      await populate();
+      await sync();
+      const B = (await lastCheckpoint()).block;
+      if (ledger > 0n) await adjust({ cls: 'EXTERNAL_NATIVE', wallet: null }, { cls: 'SETTLEMENT_CONTRACT', wallet: chain.addresses.settlement }, ledger, B, 3);
+      return reconcile({ over: { nativeTransferLog: NATIVE }, clients: nativeClient(onchain) });
+    };
+
+    it('native balance != ledger position -> BREAK nativeBalance', async () => {
+      const r = await native(5n, 4n);
+      expect(r.status).toBe('BREAK');
+      expect((await snapshot(r.snapshotId)).diff_payload!.diffs).toEqual([
+        { check: 'settlementContract', wallet: chain.addresses.settlement, field: 'nativeBalance', onchain: '5', ledger: '4' },
+      ]);
+    });
+    it('equal and non-zero -> MATCH with a warning', async () => {
+      const r = await native(4n, 4n);
+      expect(r.status).toBe('MATCH');
+      expect(r.warnings).toHaveLength(1);
+      expect(r.warnings[0]).toMatch(/native USDC balance is 4/);
+      expect((await snapshot(r.snapshotId)).checks['settlementContract']).toEqual({ ok: true, warnings: r.warnings });
+    });
+    it('equal and zero -> MATCH without a warning', async () => {
+      const r = await native(0n, 0n);
+      expect(r).toMatchObject({ status: 'MATCH', warnings: [] });
+    });
   });
 });

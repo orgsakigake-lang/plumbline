@@ -1,4 +1,4 @@
-import { createVerifiedClient, multicall3Abi, redactRpcUrl, treasuryTokenAbi, erc20Abi, type Config } from '@arc-dvp/core';
+import { bigintToSafeNumber, ChainIdMismatchError, createVerifiedClient, multicall3Abi, redactRpcUrl, treasuryTokenAbi, erc20Abi, type Config } from '@arc-dvp/core';
 import type { Db } from '@arc-dvp/ledger';
 import { encodeFunctionData, getAddress, hexToBigInt, type Address, type Hex, type PublicClient } from 'viem';
 import { withChainLock } from './lock.js';
@@ -76,13 +76,13 @@ function describe(err: unknown, where: string): { kind: string; message: string 
 
 // ---- ledger side --------------------------------------------------------------------------------
 
-interface LedgerAccount {
+export interface LedgerAccount {
   cls: AccountClass;
   asset: string;
   wallet: Address | null;
   balance: bigint;
 }
-interface SettlementCheckRow {
+export interface SettlementCheckRow {
   settlement_id: Buffer;
   token_amount: string | null;
   usdc_amount: string | null;
@@ -93,12 +93,12 @@ interface SettlementCheckRow {
   delivery_foreign: string;
   payment_foreign: string;
 }
-interface OrphanRow {
+export interface OrphanRow {
   settlement_id: Buffer | null;
   entry_type: 'DVP_DELIVERY' | 'DVP_PAYMENT';
   n: string;
 }
-interface LedgerSnapshot {
+export interface LedgerSnapshot {
   accounts: LedgerAccount[];
   settlements: SettlementCheckRow[];
   orphans: OrphanRow[];
@@ -187,7 +187,7 @@ async function readLedger(s: Db, chain: string, B: bigint): Promise<LedgerSnapsh
 
 // ---- chain side ---------------------------------------------------------------------------------
 
-interface ChainState {
+export interface ChainState {
   totalSupply: bigint;
   holders: Map<Address, { balance: bigint; frozen: bigint }>;
   settlementToken: bigint;
@@ -203,14 +203,18 @@ function word(data: Hex, what: string): bigint {
   return hexToBigInt(data);
 }
 
-async function readChain(client: PublicClient, cfg: Config, B: bigint, storedHash: Hex, holders: Address[]): Promise<ChainState> {
+async function assertBlockHash(client: PublicClient, B: bigint, storedHash: Hex, when: string): Promise<void> {
   const block = await client.getBlock({ blockNumber: B });
   if (block.hash === null) throw new ReconRpcResponseError(`block ${dec(B)} has no hash`);
   if (block.hash.toLowerCase() !== storedHash.toLowerCase()) {
-    throw Object.assign(new BlockHashMismatchError(`block ${dec(B)}: chain hash ${block.hash}, checkpoint hash ${storedHash}`), {
+    throw Object.assign(new BlockHashMismatchError(`block ${dec(B)} ${when}: chain hash ${block.hash}, checkpoint hash ${storedHash}`), {
       onchain: block.hash,
     });
   }
+}
+
+async function readChain(client: PublicClient, cfg: Config, B: bigint, storedHash: Hex, holders: Address[]): Promise<ChainState> {
+  await assertBlockHash(client, B, storedHash, 'before the reads');
 
   const calls: { target: Address; callData: Hex; what: string }[] = [
     { target: cfg.token, callData: encodeFunctionData({ abi: treasuryTokenAbi, functionName: 'totalSupply' }), what: 'token.totalSupply()' },
@@ -255,6 +259,8 @@ async function readChain(client: PublicClient, cfg: Config, B: bigint, storedHas
     });
   }
   const settlementNative = await client.getBalance({ address: cfg.settlement, blockNumber: B });
+  // The reads were pinned to B by number: B must still be the same block after them.
+  await assertBlockHash(client, B, storedHash, 'after the reads');
 
   const holderMap = new Map<Address, { balance: bigint; frozen: bigint }>();
   holders.forEach((w, k) => holderMap.set(w, { balance: values[1 + 2 * k]!, frozen: values[2 + 2 * k]! }));
@@ -276,6 +282,7 @@ type Checks = {
   settlements: { ok: boolean };
   trialBalance: { ok: boolean };
   noNegativeBalances: { ok: boolean };
+  suspense: { ok: boolean };
 };
 
 const FAILED_CHECKS = (): Checks => ({
@@ -285,6 +292,7 @@ const FAILED_CHECKS = (): Checks => ({
   settlements: { ok: false },
   trialBalance: { ok: false },
   noNegativeBalances: { ok: false },
+  suspense: { ok: false },
 });
 
 function holderSet(ledger: LedgerSnapshot): Address[] {
@@ -297,7 +305,11 @@ function sumOf(ledger: LedgerSnapshot, pred: (a: LedgerAccount) => boolean): big
   return ledger.accounts.filter(pred).reduce((acc, a) => acc + a.balance, 0n);
 }
 
-function compare(ledger: LedgerSnapshot, onchain: ChainState, holders: Address[], cfg: Config, B: bigint) {
+/**
+ * The seven checks over one ledger snapshot and one chain state, both at B. Pure. `holders` is the
+ * ledger holder set (holderSet()); `onchain.holders` must hold an entry for each of them.
+ */
+export function compareAtBlock(ledger: LedgerSnapshot, onchain: ChainState, holders: Address[], cfg: Config, B: bigint) {
   const diffs: ReconDiff[] = [];
   const warnings: string[] = [];
   const add = (d: ReconDiff): void => {
@@ -311,6 +323,14 @@ function compare(ledger: LedgerSnapshot, onchain: ChainState, holders: Address[]
   if (onchain.totalSupply !== ledgerSupply) {
     add({ check: 'totalSupply', field: 'totalSupply', onchain: dec(onchain.totalSupply), ledger: dec(ledgerSupply) });
   }
+  // Every token unit must sit with a wallet the ledger knows: a holder unknown to the ledger makes the
+  // on-chain per-holder sum fall short of totalSupply, whatever the ledger books against it (e.g. SUSPENSE).
+  let holderSum = 0n;
+  for (const w of holders) holderSum += onchain.holders.get(w)!.balance;
+  if (!holders.includes(cfg.settlement)) holderSum += onchain.settlementToken;
+  if (holderSum !== onchain.totalSupply) {
+    add({ check: 'totalSupply', field: 'holderSum', onchain: dec(onchain.totalSupply), ledger: dec(holderSum) });
+  }
   const supplyOk = ran(mark);
 
   // 2. per holder: balanceOf vs AVAILABLE + FROZEN, getFrozenTokens vs FROZEN.
@@ -323,6 +343,12 @@ function compare(ledger: LedgerSnapshot, onchain: ChainState, holders: Address[]
       add({ check: 'holders', wallet: w, field: 'balance', onchain: dec(chainSide.balance), ledger: dec(avail + frozen) });
     }
     if (chainSide.frozen !== frozen) add({ check: 'holders', wallet: w, field: 'frozen', onchain: dec(chainSide.frozen), ledger: dec(frozen) });
+  }
+  // A holder account without a wallet cannot be compared with anything: never skip it silently.
+  for (const a of ledger.accounts) {
+    if (HOLDER_CLASSES.includes(a.cls) && a.wallet === null) {
+      add({ check: 'holders', asset: a.asset, class: a.cls, field: 'nullWallet', onchain: null, ledger: dec(a.balance) });
+    }
   }
   const holdersOk = ran(mark);
 
@@ -402,6 +428,15 @@ function compare(ledger: LedgerSnapshot, onchain: ChainState, holders: Address[]
   }
   const negOk = ran(mark);
 
+  // 7. nothing parked in SUSPENSE: a break is not resolved while value sits there.
+  mark = diffs.length;
+  for (const a of ledger.accounts) {
+    if (a.cls === 'SUSPENSE' && a.balance !== 0n) {
+      add({ check: 'suspense', ...(a.wallet === null ? {} : { wallet: a.wallet }), asset: a.asset, field: 'balance', onchain: null, ledger: dec(a.balance) });
+    }
+  }
+  const suspenseOk = ran(mark);
+
   const checks: Checks = {
     totalSupply: { ok: supplyOk },
     holders: { ok: holdersOk, checked: holders.length },
@@ -409,6 +444,7 @@ function compare(ledger: LedgerSnapshot, onchain: ChainState, holders: Address[]
     settlements: { ok: settlementsOk },
     trialBalance: { ok: trialOk },
     noNegativeBalances: { ok: negOk },
+    suspense: { ok: suspenseOk },
   };
   return { diffs, warnings, checks, ledgerSupply };
 }
@@ -441,6 +477,28 @@ async function buildClients(cfg: Config, notes: string[], attempts: { endpoint: 
   return out;
 }
 
+/** Injected clients get the same eth_chainId assertion as built ones; a failing one is skipped and noted. */
+async function verifyClients(
+  clients: ReconEndpoint[],
+  cfg: Config,
+  notes: string[],
+  attempts: { endpoint: string; kind: string }[],
+): Promise<ReconEndpoint[]> {
+  const out: ReconEndpoint[] = [];
+  for (const ep of clients) {
+    try {
+      const actual = bigintToSafeNumber(BigInt(await ep.client.getChainId()));
+      if (actual !== cfg.chainId) throw new ChainIdMismatchError(cfg.chainId, actual);
+      out.push(ep);
+    } catch (e) {
+      const d = describe(e, ep.endpoint);
+      attempts.push({ endpoint: ep.endpoint, kind: d.kind });
+      notes.push(`RPC endpoint ${ep.endpoint} skipped: ${d.kind}`);
+    }
+  }
+  return out;
+}
+
 async function evaluate(s: Db, deps: ReconDeps, B: bigint, storedHash: Hex): Promise<Outcome> {
   const { cfg } = deps;
   const notes: string[] = [];
@@ -464,9 +522,14 @@ async function evaluate(s: Db, deps: ReconDeps, B: bigint, storedHash: Hex): Pro
   }
   const holders = holderSet(ledger);
 
-  const endpoints = deps.clients ?? (await buildClients(cfg, notes, attempts));
+  const endpoints =
+    deps.clients === undefined ? await buildClients(cfg, notes, attempts) : await verifyClients(deps.clients, cfg, notes, attempts);
   if (endpoints.length === 0) {
-    return error('<none>', { kind: 'NoRpcEndpoint', message: 'no RPC endpoint passed chain-id verification' });
+    const tried = attempts.map((a) => a.endpoint);
+    return error(tried.at(-1) ?? '<none>', {
+      kind: 'NoRpcEndpoint',
+      message: `no RPC endpoint passed chain-id verification (tried: ${tried.length === 0 ? 'none' : tried.join(', ')})`,
+    });
   }
 
   let last: { endpoint: string; err: { kind: string; message: string } } | null = null;
@@ -487,7 +550,7 @@ async function evaluate(s: Db, deps: ReconDeps, B: bigint, storedHash: Hex): Pro
       continue;
     }
     try {
-      const r = compare(ledger, onchain, holders, cfg, B);
+      const r = compareAtBlock(ledger, onchain, holders, cfg, B);
       return {
         status: r.diffs.length === 0 ? 'MATCH' : 'BREAK',
         endpoint: ep.endpoint,
