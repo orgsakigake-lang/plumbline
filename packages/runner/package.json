@@ -16,6 +16,10 @@
   "dependencies": {
     "@arc-dvp/core": "workspace:*",
     "@arc-dvp/ledger": "workspace:*",
-    "viem": "^2.21.0"
+    "viem": "^2.21.0",
+    "tsx": "^4.20.0"
+  },
+  "bin": {
+    "runner": "./bin/runner.mjs"
   }
 }

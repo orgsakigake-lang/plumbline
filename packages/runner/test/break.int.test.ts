@@ -1,0 +1,236 @@
+import type { Config } from '@arc-dvp/core';
+import { getAddress, type Address } from 'viem';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import {
+  adjustmentHash,
+  ChainLockedError,
+  InvalidSignatureError,
+  MainnetRefusedError,
+  NoCheckpointError,
+  NothingToResolveError,
+  resolutionToSign,
+  resolveBreak,
+  simulateBreak,
+  StaleSnapshotError,
+  UnknownHolderError,
+  ZERO_HASH,
+} from '../src/break.js';
+import { classifyTransaction } from '../src/classify.js';
+import { runReconcile, runSync, withChainLock, type ChainEventRow, type ClassifiedTx, type ReconResult } from '../src/index.js';
+import { accounts, freshDb, startChain, type TestChain, type TestDb } from './harness.js';
+
+const E6 = 10n ** 6n;
+const issuer = accounts[2]!;
+let chain: TestChain;
+let base: `0x${string}`;
+let t: TestDb;
+
+beforeAll(async () => {
+  chain = await startChain();
+  base = await chain.snapshot();
+});
+afterAll(async () => {
+  await chain?.stop();
+});
+beforeEach(async () => {
+  await chain.revert(base);
+  base = await chain.snapshot();
+  t = await freshDb();
+});
+afterEach(async () => {
+  await t?.drop();
+});
+
+const deps = (over: Partial<Config> = {}) => ({ db: t.db, cfg: chain.cfg(over), client: chain.client });
+const sync = (classify?: (e: ChainEventRow[], c: Config) => ClassifiedTx) =>
+  runSync({ db: t.db, client: chain.client, cfg: chain.cfg(), runId: 'break-test', classify });
+async function reconcile(): Promise<ReconResult> {
+  const r = await runReconcile({ db: t.db, cfg: chain.cfg(), runId: 'break-test' });
+  if (!('snapshotId' in r)) throw new Error(`reconcile skipped: ${r.skipped}`);
+  return r;
+}
+async function count(table: string): Promise<number> {
+  const r = await t.db.query<{ n: string }>(`SELECT count(*)::text AS n FROM ${table}`);
+  return Number(r.rows[0]!.n);
+}
+async function lastCheckpoint(): Promise<bigint> {
+  const r = await t.db.query<{ to_block: string }>('SELECT to_block FROM indexer_checkpoints ORDER BY to_block DESC LIMIT 1');
+  return BigInt(r.rows[0]!.to_block);
+}
+async function populate(): Promise<[Address, Address]> {
+  const [a, b] = chain.holders as [(typeof chain.holders)[0], (typeof chain.holders)[0]];
+  await chain.registerIdentity(a.address);
+  await chain.registerIdentity(b.address);
+  await chain.mint(a.address, 1000n * E6);
+  await chain.transfer(a, b.address, 10n * E6);
+  return [a.address, b.address];
+}
+/** Holds the chain lock from another pool until the returned release() is called. */
+async function holdLock(): Promise<() => Promise<void>> {
+  const other = t.other();
+  let entered!: () => void;
+  let release!: () => void;
+  const inside = new Promise<void>((r) => (entered = r));
+  const hold = new Promise<void>((r) => (release = r));
+  const holder = withChainLock(other, chain.chainId, async () => {
+    entered();
+    await hold;
+  });
+  await inside;
+  return async () => {
+    release();
+    await holder;
+  };
+}
+
+describe('simulateBreak', () => {
+  it('posts DR HOLDER_AVAILABLE(holder) / CR SUSPENSE in TTBILL, memo simulate-break, at the latest checkpoint block', async () => {
+    const [a] = await populate();
+    await sync();
+    const B = await lastCheckpoint();
+    const { entryId } = await simulateBreak(deps(), { holder: a, amount: 3n });
+    const e = await t.db.query<{ source: string; entry_type: string; block_number: string; memo: string; reverses_entry_id: string | null; tx_hash: Buffer | null }>(
+      'SELECT source, entry_type, block_number, memo, reverses_entry_id, tx_hash FROM journal_entries WHERE entry_id = $1',
+      [entryId.toString()],
+    );
+    expect(e.rows).toEqual([{ source: 'MANUAL', entry_type: 'ADJUSTMENT', block_number: B.toString(), memo: 'simulate-break', reverses_entry_id: null, tx_hash: null }]);
+    const p = await t.db.query<{ class: string; wallet: Buffer | null; code: string; direction: string; amount: string }>(
+      `SELECT la.class, la.wallet, a.code, jp.direction, jp.amount::text AS amount
+         FROM journal_postings jp JOIN ledger_accounts la ON la.account_id = jp.account_id JOIN assets a ON a.asset_id = jp.asset_id
+        WHERE jp.entry_id = $1 ORDER BY jp.posting_id`,
+      [entryId.toString()],
+    );
+    expect(p.rows.map((r) => ({ ...r, wallet: r.wallet === null ? null : getAddress(`0x${r.wallet.toString('hex')}`) }))).toEqual([
+      { class: 'HOLDER_AVAILABLE', wallet: a, code: 'TTBILL', direction: 'DEBIT', amount: '3' },
+      { class: 'SUSPENSE', wallet: null, code: 'TTBILL', direction: 'CREDIT', amount: '3' },
+    ]);
+  });
+
+  it('no checkpoint -> NoCheckpointError, nothing written', async () => {
+    const [a] = await populate();
+    await expect(simulateBreak(deps(), { holder: a, amount: 1n })).rejects.toBeInstanceOf(NoCheckpointError);
+    expect(await count('journal_entries')).toBe(0);
+  });
+
+  it('a holder without a HOLDER_AVAILABLE account -> UnknownHolderError; no account is created', async () => {
+    await populate();
+    await sync();
+    const accountsBefore = await count('ledger_accounts');
+    const entriesBefore = await count('journal_entries');
+    await expect(simulateBreak(deps(), { holder: chain.holders[4]!.address, amount: 1n })).rejects.toBeInstanceOf(UnknownHolderError);
+    expect(await count('ledger_accounts')).toBe(accountsBefore);
+    expect(await count('journal_entries')).toBe(entriesBefore);
+  });
+
+  it('refuses Arc mainnet (chain id 5042) unless allowMainnet is passed', async () => {
+    const [a] = await populate();
+    await sync();
+    await expect(simulateBreak(deps({ chainId: 5042 }), { holder: a, amount: 1n })).rejects.toBeInstanceOf(MainnetRefusedError);
+    // With the explicit flag the guard is passed (this database has no chain 5042 checkpoint).
+    await expect(simulateBreak(deps({ chainId: 5042 }), { holder: a, amount: 1n, allowMainnet: true })).rejects.toBeInstanceOf(NoCheckpointError);
+  });
+
+  it('lock held -> ChainLockedError without waiting, nothing written', async () => {
+    const [a] = await populate();
+    await sync();
+    const before = await count('journal_entries');
+    const release = await holdLock();
+    try {
+      await expect(simulateBreak(deps(), { holder: a, amount: 1n })).rejects.toBeInstanceOf(ChainLockedError);
+    } finally {
+      await release();
+    }
+    expect(await count('journal_entries')).toBe(before);
+  });
+});
+
+describe('resolveBreak', () => {
+  it('no snapshot or latest snapshot MATCH -> NothingToResolveError', async () => {
+    await populate();
+    await sync();
+    await expect(resolutionToSign(deps(), { snapshotId: 1n, note: 'n' })).rejects.toBeInstanceOf(NothingToResolveError);
+    const r = await reconcile();
+    expect(r.status).toBe('MATCH');
+    await expect(resolutionToSign(deps(), { snapshotId: r.snapshotId, note: 'n' })).rejects.toBeInstanceOf(NothingToResolveError);
+  });
+
+  it('a snapshot id that is not the latest BREAK -> StaleSnapshotError', async () => {
+    const [a] = await populate();
+    await sync();
+    await simulateBreak(deps(), { holder: a, amount: 1n });
+    const first = await reconcile();
+    const second = await reconcile();
+    await expect(resolutionToSign(deps(), { snapshotId: first.snapshotId, note: 'n' })).rejects.toBeInstanceOf(StaleSnapshotError);
+    const td = await resolutionToSign(deps(), { snapshotId: second.snapshotId, note: 'n' });
+    const signature = await issuer.signTypedData(td);
+    await expect(resolveBreak(deps(), { snapshotId: first.snapshotId, note: 'n', signature })).rejects.toBeInstanceOf(StaleSnapshotError);
+    expect(await count('recon_resolutions')).toBe(0);
+  });
+
+  it('typed data to sign carries the hash of the reversing postings', async () => {
+    const [a] = await populate();
+    await sync();
+    await simulateBreak(deps(), { holder: a, amount: 2n });
+    const r = await reconcile();
+    const td = await resolutionToSign(deps(), { snapshotId: r.snapshotId, note: 'n' });
+    expect(td.message).toEqual({
+      snapshotId: r.snapshotId,
+      note: 'n',
+      adjustmentHash: adjustmentHash([
+        { account: { asset: 'TTBILL', class: 'HOLDER_AVAILABLE', wallet: a }, direction: 'CREDIT', amount: 2n },
+        { account: { asset: 'TTBILL', class: 'SUSPENSE', wallet: null }, direction: 'DEBIT', amount: 2n },
+      ]),
+    });
+  });
+
+  it('a malformed signature -> InvalidSignatureError, nothing written', async () => {
+    const [a] = await populate();
+    await sync();
+    await simulateBreak(deps(), { holder: a, amount: 1n });
+    const r = await reconcile();
+    const entries = await count('journal_entries');
+    await expect(resolveBreak(deps(), { snapshotId: r.snapshotId, note: 'n', signature: `0x${'00'.repeat(65)}` })).rejects.toBeInstanceOf(InvalidSignatureError);
+    expect(await count('journal_entries')).toBe(entries);
+    expect(await count('recon_resolutions')).toBe(0);
+  });
+
+  it('no unreversed adjustment: no entry written, adjusting_entry_id NULL, adjustment_hash = 32 zero bytes', async () => {
+    // A BREAK that no MANUAL entry explains: the indexer drops the MINT (a classifier fault).
+    await populate();
+    const dropMints = (e: ChainEventRow[], c: Config): ClassifiedTx => {
+      const out = classifyTransaction(e, c);
+      return { ...out, entries: out.entries.filter((x) => x.entryType !== 'MINT') };
+    };
+    await sync(dropMints);
+    const r = await reconcile();
+    expect(r.status).toBe('BREAK');
+    const td = await resolutionToSign(deps(), { snapshotId: r.snapshotId, note: 're-indexed' });
+    expect(td.message.adjustmentHash).toBe(ZERO_HASH);
+    const entries = await count('journal_entries');
+    const out = await resolveBreak(deps(), { snapshotId: r.snapshotId, note: 're-indexed', signature: await issuer.signTypedData(td) });
+    expect(out.adjustingEntryId).toBeNull();
+    expect(await count('journal_entries')).toBe(entries);
+    const row = await t.db.query<{ adjusting_entry_id: string | null; adjustment_hash: Buffer }>(
+      'SELECT adjusting_entry_id, adjustment_hash FROM recon_resolutions WHERE resolution_id = $1',
+      [out.resolutionId.toString()],
+    );
+    expect(row.rows[0]!.adjusting_entry_id).toBeNull();
+    expect(row.rows[0]!.adjustment_hash.equals(Buffer.alloc(32))).toBe(true);
+  });
+
+  it('lock held -> ChainLockedError, nothing written', async () => {
+    const [a] = await populate();
+    await sync();
+    await simulateBreak(deps(), { holder: a, amount: 1n });
+    const r = await reconcile();
+    const signature = await issuer.signTypedData(await resolutionToSign(deps(), { snapshotId: r.snapshotId, note: 'n' }));
+    const release = await holdLock();
+    try {
+      await expect(resolutionToSign(deps(), { snapshotId: r.snapshotId, note: 'n' })).rejects.toBeInstanceOf(ChainLockedError);
+      await expect(resolveBreak(deps(), { snapshotId: r.snapshotId, note: 'n', signature })).rejects.toBeInstanceOf(ChainLockedError);
+    } finally {
+      await release();
+    }
+    expect(await count('recon_resolutions')).toBe(0);
+  });
+});

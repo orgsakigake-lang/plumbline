@@ -50,8 +50,9 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm -F @arc-dvp/ledger test
   runner-integration:
-    # Indexer against a real stack: Anvil + `forge script` deployment + PostgreSQL. The runner's pure
-    # classifier tests stay in the typescript job (*.int.test.ts are excluded there).
+    # Indexer, reconciler, break tooling, CLI and the end-to-end demo sequence (test/e2e/demo.int.test.ts)
+    # against a real stack: Anvil + `forge script` deployment + PostgreSQL. The runner's pure tests stay
+    # in the typescript job (*.int.test.ts are excluded there).
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     services:

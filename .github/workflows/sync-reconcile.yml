@@ -1,0 +1,54 @@
+name: sync-reconcile
+# Hourly indexer + reconciler run against the configured chain and the Neon database: `pnpm runner run`
+# (sync, then reconcile; one recon_snapshots row per successful run).
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+concurrency:
+  group: sync-reconcile
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DB_DRIVER: neon
+      # DATABASE_URL must be Neon's DIRECT (unpooled) endpoint, not the "-pooler" host: the run relies on a
+      # session advisory lock (pg_try_advisory_lock) held across several transactions on one connection,
+      # which a transaction-mode pooler does not preserve. It is a secret and is never echoed.
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      CHAIN_ID: ${{ vars.CHAIN_ID }}
+      RPC_URLS: ${{ vars.RPC_URLS }}
+      TOKEN_ADDRESS: ${{ vars.TOKEN_ADDRESS }}
+      SETTLEMENT_ADDRESS: ${{ vars.SETTLEMENT_ADDRESS }}
+      IDENTITY_REGISTRY_ADDRESS: ${{ vars.IDENTITY_REGISTRY_ADDRESS }}
+      ROLE_REGISTRY_ADDRESS: ${{ vars.ROLE_REGISTRY_ADDRESS }}
+      USDC_ADDRESS: ${{ vars.USDC_ADDRESS }}
+      NATIVE_TRANSFER_LOG_ADDRESS: ${{ vars.NATIVE_TRANSFER_LOG_ADDRESS }}
+      MULTICALL3_ADDRESS: ${{ vars.MULTICALL3_ADDRESS }}
+      START_BLOCK: ${{ vars.START_BLOCK }}
+      FINALITY_DEPTH: ${{ vars.FINALITY_DEPTH }}
+      LOG_RANGE_SIZE: ${{ vars.LOG_RANGE_SIZE }}
+      MAX_STALENESS_BLOCKS: ${{ vars.MAX_STALENESS_BLOCKS }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # Exit codes: 0 MATCH; 2 BREAK and 3 ERROR fail the job; 4 means another run holds the chain lock
+      # (not a failure: that run will write the snapshot). The CLI prints only sanitised, line-oriented output.
+      - name: Sync and reconcile
+        run: |
+          code=0
+          pnpm --silent runner run || code=$?
+          if [ "$code" -eq 4 ]; then
+            echo "::notice title=sync-reconcile::chain run lock held by another run; skipped"
+            exit 0
+          fi
+          exit "$code"

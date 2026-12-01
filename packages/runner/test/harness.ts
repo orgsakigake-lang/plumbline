@@ -167,6 +167,168 @@ async function artifact(name: string): Promise<{ abi: Abi; bytecode: Hex }> {
   return { abi: j.abi, bytecode: j.bytecode.object };
 }
 
+function chainOf(rpcUrl: string, chainId: number): Chain {
+  return defineChain({
+    id: chainId,
+    name: 'anvil-test',
+    nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
+    rpcUrls: { default: { http: [rpcUrl] } },
+  });
+}
+
+function clientsOf(rpcUrl: string, chainId: number) {
+  const chain = chainOf(rpcUrl, chainId);
+  const client = createPublicClient({ chain, transport: http(rpcUrl), cacheTime: 0 }) as PublicClient;
+  const test = createTestClient({ chain, mode: 'anvil', transport: http(rpcUrl) });
+  const wallet = (account: HDAccount) => createWalletClient({ account, chain, transport: http(rpcUrl) });
+  const confirm = async (hash: Hex): Promise<TransactionReceipt> => {
+    const receipt = await client.waitForTransactionReceipt({ hash, pollingInterval: 50 });
+    if (receipt.status !== 'success') throw new Error(`transaction ${hash} reverted`);
+    return receipt;
+  };
+  return { client, test, wallet, confirm };
+}
+
+/**
+ * Deploys Multicall3 (anvil_setCode), MockUSDC and the real Deploy.s.sol stack (`forge script --broadcast`)
+ * on a running Anvil node, with the role holders of this harness. Used by startChain() and by the local demo.
+ */
+export async function deployStack(rpcUrl: string, chainId: number): Promise<Deployment> {
+  const { test, wallet, confirm } = clientsOf(rpcUrl, chainId);
+  await test.setCode({ address: MULTICALL3, bytecode: (await readFile(new URL('fixtures/multicall3.bytecode.txt', import.meta.url), 'utf8')).trim() as Hex });
+
+  const mock = await artifact('MockUSDC');
+  const usdcReceipt = await confirm(await wallet(deployer).deployContract({ abi: mock.abi, bytecode: mock.bytecode }));
+  const usdc = getAddress(usdcReceipt.contractAddress!);
+
+  const pk = toHex(deployer.getHdKey().privateKey!);
+  await run('forge', ['script', 'script/Deploy.s.sol:Deploy', '--rpc-url', rpcUrl, '--broadcast', '--private-key', pk], {
+    cwd: CONTRACTS,
+    env: {
+      ...process.env,
+      EXPECTED_CHAIN_ID: String(chainId),
+      ADMIN_SAFE: adminSafe.address,
+      ISSUER_ADMIN: issuer.address,
+      TRANSFER_AGENT: agent.address,
+      COMPLIANCE_OFFICER: officer.address,
+      TIMELOCK_DELAY: '1',
+      ADMIN_TRANSFER_DELAY: '1',
+      USDC_ADDRESS: usdc,
+      TOKEN_NAME: 'Test Treasury Bill (unbacked)',
+      TOKEN_SYMBOL: 'tTBILL-TEST',
+      ALLOWED_COUNTRIES: String(COUNTRY),
+      MAX_HOLDERS: '1000',
+      MAX_BALANCE: (10n ** 30n).toString(),
+    },
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  const pendingPath = `${CONTRACTS}deployments/${chainId}.pending.json`;
+  const pending = JSON.parse(await readFile(pendingPath, 'utf8')) as Record<string, string | number>;
+  await rm(pendingPath);
+  await rm(`${CONTRACTS}broadcast/Deploy.s.sol/${chainId}`, { recursive: true, force: true });
+  return {
+    token: getAddress(String(pending['token'])),
+    settlement: getAddress(String(pending['settlement'])),
+    identityRegistry: getAddress(String(pending['identityRegistry'])),
+    roleRegistry: getAddress(String(pending['roleRegistry'])),
+    usdc,
+    deploymentBlock: BigInt(pending['deploymentBlock']!),
+  };
+}
+
+/** Helpers that act as the role holders against an already deployed stack. */
+export async function attachChain(rpcUrl: string, chainId: number, addresses: Deployment, stop: () => Promise<void> = async () => {}): Promise<TestChain> {
+  const { client, test, wallet, confirm } = clientsOf(rpcUrl, chainId);
+  const mock = await artifact('MockUSDC');
+  const usdc = addresses.usdc;
+  let tradeNonce = 0n;
+  const token = { address: addresses.token, abi: treasuryTokenAbi } as const;
+  const read = <T>(functionName: string, args: unknown[] = []): Promise<T> =>
+    client.readContract({ ...token, functionName, args } as never) as Promise<T>;
+
+  return {
+    rpcUrl,
+    chainId,
+    client,
+    test,
+    addresses,
+    holders: accounts.slice(5),
+    cfg: (over = {}) => ({
+      chainId,
+      rpcUrls: [rpcUrl],
+      finalityDepth: 0n,
+      startBlock: addresses.deploymentBlock,
+      logRangeSize: 1000n,
+      maxStalenessBlocks: 100n,
+      databaseUrl: '',
+      dbDriver: 'pg',
+      token: addresses.token,
+      settlement: addresses.settlement,
+      identityRegistry: addresses.identityRegistry,
+      roleRegistry: addresses.roleRegistry,
+      usdc,
+      nativeTransferLog: null,
+      multicall3: MULTICALL3,
+      ...over,
+    }),
+    registerIdentity: async (w) =>
+      confirm(
+        await wallet(officer).writeContract({
+          address: addresses.identityRegistry,
+          abi: identityRegistryAbi,
+          functionName: 'registerIdentity',
+          args: [w, { kycVerified: true, accreditedInvestor: true, country: COUNTRY }],
+        }),
+      ),
+    mint: async (to, amount) => confirm(await wallet(issuer).writeContract({ ...token, functionName: 'mint', args: [to, amount] })),
+    transfer: async (from, to, amount) => confirm(await wallet(from).writeContract({ ...token, functionName: 'transfer', args: [to, amount] })),
+    freezePartial: async (w, amount) =>
+      confirm(await wallet(officer).writeContract({ ...token, functionName: 'freezePartialTokens', args: [w, amount] })),
+    forcedTransfer: async (from, to, amount) =>
+      confirm(await wallet(agent).writeContract({ ...token, functionName: 'forcedTransfer', args: [from, to, amount, REASON_CODE] })),
+    settle: async ({ seller, buyer, tokenAmount, usdcAmount }) => {
+      await confirm(await wallet(deployer).writeContract({ address: usdc, abi: mock.abi, functionName: 'mint', args: [buyer.address, usdcAmount] }));
+      await confirm(await wallet(seller).writeContract({ ...token, functionName: 'approve', args: [addresses.settlement, tokenAmount] }));
+      await confirm(await wallet(buyer).writeContract({ address: usdc, abi: mock.abi, functionName: 'approve', args: [addresses.settlement, usdcAmount] }));
+      tradeNonce += 1n;
+      const latest = await client.getBlock();
+      const trade = { seller: seller.address, buyer: buyer.address, tokenAmount, usdcAmount, nonce: tradeNonce, deadline: latest.timestamp + 3600n };
+      const typed = {
+        domain: { name: 'ArcTreasuryDvP', version: '1', chainId, verifyingContract: addresses.settlement },
+        types: {
+          Trade: [
+            { name: 'seller', type: 'address' },
+            { name: 'buyer', type: 'address' },
+            { name: 'tokenAmount', type: 'uint256' },
+            { name: 'usdcAmount', type: 'uint256' },
+            { name: 'nonce', type: 'uint256' },
+            { name: 'deadline', type: 'uint64' },
+          ],
+        },
+        primaryType: 'Trade',
+        message: trade,
+      } as const;
+      const sellerSig = await seller.signTypedData(typed);
+      const buyerSig = await buyer.signTypedData(typed);
+      return confirm(
+        await wallet(agent).writeContract({
+          address: addresses.settlement,
+          abi: atomicDvPSettlementAbi,
+          functionName: 'settle',
+          args: [trade, sellerSig, buyerSig],
+        }),
+      );
+    },
+    mine: async (n) => test.mine({ blocks: n }),
+    balanceOf: (w) => read<bigint>('balanceOf', [w]),
+    frozenOf: (w) => read<bigint>('getFrozenTokens', [w]),
+    totalSupply: () => read<bigint>('totalSupply'),
+    snapshot: () => test.snapshot(),
+    revert: (id) => test.revert({ id }),
+    stop,
+  };
+}
+
 /** Starts Anvil and deploys the stack. Call stop() in teardown. */
 export async function startChain(): Promise<TestChain> {
   const port = await freePort();
@@ -174,14 +336,6 @@ export async function startChain(): Promise<TestChain> {
   const chainId = 3_100_000 + randomInt(0, 99_999);
   const anvil = spawn('anvil', ['--port', String(port), '--chain-id', String(chainId), '--silent'], { stdio: 'ignore' });
   const rpcUrl = `http://127.0.0.1:${port}`;
-  const chain: Chain = defineChain({
-    id: chainId,
-    name: 'anvil-test',
-    nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
-    rpcUrls: { default: { http: [rpcUrl] } },
-  });
-  const client = createPublicClient({ chain, transport: http(rpcUrl), cacheTime: 0 }) as PublicClient;
-  const test = createTestClient({ chain, mode: 'anvil', transport: http(rpcUrl) });
   const stop = async (): Promise<void> => {
     if (anvil.exitCode === null) {
       const exited = new Promise((r) => anvil.once('exit', r));
@@ -190,140 +344,8 @@ export async function startChain(): Promise<TestChain> {
     }
   };
   try {
-    await waitForRpc(client, anvil);
-    const wallet = (account: HDAccount) => createWalletClient({ account, chain, transport: http(rpcUrl) });
-    const confirm = async (hash: Hex): Promise<TransactionReceipt> => {
-      const receipt = await client.waitForTransactionReceipt({ hash, pollingInterval: 50 });
-      if (receipt.status !== 'success') throw new Error(`transaction ${hash} reverted`);
-      return receipt;
-    };
-
-    await test.setCode({ address: MULTICALL3, bytecode: (await readFile(new URL('fixtures/multicall3.bytecode.txt', import.meta.url), 'utf8')).trim() as Hex });
-
-    const mock = await artifact('MockUSDC');
-    const usdcReceipt = await confirm(await wallet(deployer).deployContract({ abi: mock.abi, bytecode: mock.bytecode }));
-    const usdc = getAddress(usdcReceipt.contractAddress!);
-
-    const pk = toHex(deployer.getHdKey().privateKey!);
-    await run('forge', ['script', 'script/Deploy.s.sol:Deploy', '--rpc-url', rpcUrl, '--broadcast', '--private-key', pk], {
-      cwd: CONTRACTS,
-      env: {
-        ...process.env,
-        EXPECTED_CHAIN_ID: String(chainId),
-        ADMIN_SAFE: adminSafe.address,
-        ISSUER_ADMIN: issuer.address,
-        TRANSFER_AGENT: agent.address,
-        COMPLIANCE_OFFICER: officer.address,
-        TIMELOCK_DELAY: '1',
-        ADMIN_TRANSFER_DELAY: '1',
-        USDC_ADDRESS: usdc,
-        TOKEN_NAME: 'Test Treasury Bill (unbacked)',
-        TOKEN_SYMBOL: 'tTBILL-TEST',
-        ALLOWED_COUNTRIES: String(COUNTRY),
-        MAX_HOLDERS: '1000',
-        MAX_BALANCE: (10n ** 30n).toString(),
-      },
-      maxBuffer: 64 * 1024 * 1024,
-    });
-    const pendingPath = `${CONTRACTS}deployments/${chainId}.pending.json`;
-    const pending = JSON.parse(await readFile(pendingPath, 'utf8')) as Record<string, string | number>;
-    await rm(pendingPath);
-    await rm(`${CONTRACTS}broadcast/Deploy.s.sol/${chainId}`, { recursive: true, force: true });
-    const addresses: Deployment = {
-      token: getAddress(String(pending['token'])),
-      settlement: getAddress(String(pending['settlement'])),
-      identityRegistry: getAddress(String(pending['identityRegistry'])),
-      roleRegistry: getAddress(String(pending['roleRegistry'])),
-      usdc,
-      deploymentBlock: BigInt(pending['deploymentBlock']!),
-    };
-
-    let tradeNonce = 0n;
-    const token = { address: addresses.token, abi: treasuryTokenAbi } as const;
-    const read = <T>(functionName: string, args: unknown[] = []): Promise<T> =>
-      client.readContract({ ...token, functionName, args } as never) as Promise<T>;
-
-    return {
-      rpcUrl,
-      chainId,
-      client,
-      test,
-      addresses,
-      holders: accounts.slice(5),
-      cfg: (over = {}) => ({
-        chainId,
-        rpcUrls: [rpcUrl],
-        finalityDepth: 0n,
-        startBlock: addresses.deploymentBlock,
-        logRangeSize: 1000n,
-        maxStalenessBlocks: 100n,
-        databaseUrl: '',
-        dbDriver: 'pg',
-        token: addresses.token,
-        settlement: addresses.settlement,
-        identityRegistry: addresses.identityRegistry,
-        roleRegistry: addresses.roleRegistry,
-        usdc,
-        nativeTransferLog: null,
-        multicall3: MULTICALL3,
-        ...over,
-      }),
-      registerIdentity: async (w) =>
-        confirm(
-          await wallet(officer).writeContract({
-            address: addresses.identityRegistry,
-            abi: identityRegistryAbi,
-            functionName: 'registerIdentity',
-            args: [w, { kycVerified: true, accreditedInvestor: true, country: COUNTRY }],
-          }),
-        ),
-      mint: async (to, amount) => confirm(await wallet(issuer).writeContract({ ...token, functionName: 'mint', args: [to, amount] })),
-      transfer: async (from, to, amount) => confirm(await wallet(from).writeContract({ ...token, functionName: 'transfer', args: [to, amount] })),
-      freezePartial: async (w, amount) =>
-        confirm(await wallet(officer).writeContract({ ...token, functionName: 'freezePartialTokens', args: [w, amount] })),
-      forcedTransfer: async (from, to, amount) =>
-        confirm(await wallet(agent).writeContract({ ...token, functionName: 'forcedTransfer', args: [from, to, amount, REASON_CODE] })),
-      settle: async ({ seller, buyer, tokenAmount, usdcAmount }) => {
-        await confirm(await wallet(deployer).writeContract({ address: usdc, abi: mock.abi, functionName: 'mint', args: [buyer.address, usdcAmount] }));
-        await confirm(await wallet(seller).writeContract({ ...token, functionName: 'approve', args: [addresses.settlement, tokenAmount] }));
-        await confirm(await wallet(buyer).writeContract({ address: usdc, abi: mock.abi, functionName: 'approve', args: [addresses.settlement, usdcAmount] }));
-        tradeNonce += 1n;
-        const latest = await client.getBlock();
-        const trade = { seller: seller.address, buyer: buyer.address, tokenAmount, usdcAmount, nonce: tradeNonce, deadline: latest.timestamp + 3600n };
-        const typed = {
-          domain: { name: 'ArcTreasuryDvP', version: '1', chainId, verifyingContract: addresses.settlement },
-          types: {
-            Trade: [
-              { name: 'seller', type: 'address' },
-              { name: 'buyer', type: 'address' },
-              { name: 'tokenAmount', type: 'uint256' },
-              { name: 'usdcAmount', type: 'uint256' },
-              { name: 'nonce', type: 'uint256' },
-              { name: 'deadline', type: 'uint64' },
-            ],
-          },
-          primaryType: 'Trade',
-          message: trade,
-        } as const;
-        const sellerSig = await seller.signTypedData(typed);
-        const buyerSig = await buyer.signTypedData(typed);
-        return confirm(
-          await wallet(agent).writeContract({
-            address: addresses.settlement,
-            abi: atomicDvPSettlementAbi,
-            functionName: 'settle',
-            args: [trade, sellerSig, buyerSig],
-          }),
-        );
-      },
-      mine: async (n) => test.mine({ blocks: n }),
-      balanceOf: (w) => read<bigint>('balanceOf', [w]),
-      frozenOf: (w) => read<bigint>('getFrozenTokens', [w]),
-      totalSupply: () => read<bigint>('totalSupply'),
-      snapshot: () => test.snapshot(),
-      revert: (id) => test.revert({ id }),
-      stop,
-    };
+    await waitForRpc(clientsOf(rpcUrl, chainId).client, anvil);
+    return await attachChain(rpcUrl, chainId, await deployStack(rpcUrl, chainId), stop);
   } catch (err) {
     await stop();
     throw err;

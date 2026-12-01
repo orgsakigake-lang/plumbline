@@ -7,7 +7,8 @@
     "lint": "eslint .",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
-    "abis": "pnpm -F @arc-dvp/core abis"
+    "abis": "pnpm -F @arc-dvp/core abis",
+    "runner": "node packages/runner/bin/runner.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.0.0",

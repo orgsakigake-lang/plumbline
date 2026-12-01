@@ -8,3 +8,8 @@ services:
       POSTGRES_DB: arc_treasury
     ports:
       - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U arc -d arc_treasury"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
