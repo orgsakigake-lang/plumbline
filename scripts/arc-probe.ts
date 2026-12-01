@@ -26,6 +26,10 @@ import {
   isAddress,
   isHex,
   parseAbiItem,
+  toEventSelector,
+  BaseError,
+  HttpRequestError,
+  TimeoutError,
   type Address,
   type Hash,
   type Hex,
@@ -41,6 +45,7 @@ const NATIVE_EMITTER = getAddress('0xfffffffffffffffffffffffffffffffffffffffe');
 const MULTICALL3 = getAddress('0xcA11bde05977b3631167028862bE2a173976CA11');
 const PERMIT2 = getAddress('0x000000000022D473030F116dDEE9F6B43aC78BA3');
 const E12 = 10n ** 12n;
+const ZERO_ADDRESS = getAddress('0x0000000000000000000000000000000000000000');
 const SCAN_BLOCKS = 2000n;
 const MAX_ROUNDING_ADDRESSES = 60;
 const FIXTURES = new URL('../packages/runner/test/fixtures/', import.meta.url);
@@ -79,23 +84,66 @@ function toRow(l: TransferLog): Row {
   };
 }
 
-/** getLogs over [from, to], halving the chunk size whenever the node refuses a range. */
-async function transferLogs(client: PublicClient, address: Address, from: bigint, to: bigint): Promise<Row[]> {
+interface RangeRequest {
+  fromBlock: string;
+  toBlock: string;
+  size: string;
+  ok: boolean;
+  error: string | null;
+}
+interface LogScan {
+  rows: Row[];
+  requests: RangeRequest[];
+}
+
+/** getLogs over [from, to], halving the chunk size whenever the node refuses a range; every request is recorded. */
+async function transferLogs(client: PublicClient, address: Address, from: bigint, to: bigint): Promise<LogScan> {
   const rows: Row[] = [];
+  const requests: RangeRequest[] = [];
   let size = to - from + 1n;
   let start = from;
   while (start <= to) {
     const end = start + size - 1n > to ? to : start + size - 1n;
+    const req: RangeRequest = { fromBlock: start.toString(), toBlock: end.toString(), size: (end - start + 1n).toString(), ok: true, error: null };
+    requests.push(req);
     try {
       const logs = await client.getLogs({ address, event: TRANSFER, fromBlock: start, toBlock: end });
       for (const l of logs) rows.push(toRow(l));
       start = end + 1n;
     } catch (e) {
+      req.ok = false;
+      req.error = e instanceof Error ? `${e.name}: ${e.message.split('\n')[0]}` : 'unknown error';
       if (size <= 50n) throw e;
       size /= 2n;
     }
   }
-  return rows;
+  return { rows, requests };
+}
+
+function summarizeScan(requests: RangeRequest[]): { largestAccepted: string; requests: string; failures: string } {
+  const accepted = requests.filter((r) => r.ok).map((r) => BigInt(r.size));
+  const largest = accepted.reduce((m, x) => (x > m ? x : m), 0n);
+  return { largestAccepted: largest.toString(), requests: String(requests.length), failures: String(requests.filter((r) => !r.ok).length) };
+}
+
+type Outcome = { outcome: 'served' | 'node-answered-error' | 'transport-failure'; detail: string; retried: boolean };
+
+/** Runs one historical query. A failure is retried once; an HTTP/timeout failure is a transport failure, anything the node answered is its answer. */
+async function historical(fn: () => Promise<string>): Promise<Outcome> {
+  let retried = false;
+  for (;;) {
+    try {
+      return { outcome: 'served', detail: await fn(), retried };
+    } catch (e) {
+      if (!retried) {
+        retried = true;
+        continue;
+      }
+      const transport = e instanceof BaseError ? e.walk((x) => x instanceof HttpRequestError || x instanceof TimeoutError) !== null : !(e instanceof Error);
+      const msg = e instanceof Error ? e.message.split('\n')[0]! : 'unknown';
+      return { outcome: transport ? 'transport-failure' : 'node-answered-error', detail: `${e instanceof Error ? e.name : 'error'}: ${msg}`, retried };
+    }
+  }
 }
 
 function cast(args: string[]): string {
@@ -136,9 +184,15 @@ async function readonlyProbe(): Promise<void> {
   out();
 
   // 2. logs
-  const usdcLogs = await transferLogs(client, USDC, from, head);
-  const nativeLogs = await transferLogs(client, NATIVE_EMITTER, from, head);
+  const usdcScan = await transferLogs(client, USDC, from, head);
+  const nativeScan = await transferLogs(client, NATIVE_EMITTER, from, head);
+  const usdcLogs = usdcScan.rows;
+  const nativeLogs = nativeScan.rows;
+  const scanSummary = { usdc: summarizeScan(usdcScan.requests), nativeEmitter: summarizeScan(nativeScan.requests) };
   out('== logs in the scan range');
+  out(`getLogs requests: USDC ${scanSummary.usdc.requests} (${scanSummary.usdc.failures} failed, largest accepted range ${scanSummary.usdc.largestAccepted} blocks); emitter ${scanSummary.nativeEmitter.requests} (${scanSummary.nativeEmitter.failures} failed, largest accepted range ${scanSummary.nativeEmitter.largestAccepted} blocks)`);
+  for (const [name, sc] of [['USDC', usdcScan], ['emitter', nativeScan]] as const)
+    for (const r of sc.requests.filter((x) => !x.ok)) out(`  ${name} refused ${r.fromBlock}..${r.toBlock} (${r.size} blocks): ${r.error}`);
   out(`${USDC} Transfer logs: ${usdcLogs.length}`);
   out(`${NATIVE_EMITTER} Transfer logs: ${nativeLogs.length}`);
   if (usdcLogs.length === 0) fail('no USDC ERC-20 Transfer log in the last 2,000 blocks; nothing to save');
@@ -152,18 +206,23 @@ async function readonlyProbe(): Promise<void> {
   const unpaired: { txHash: Hash; blockNumber: bigint; logIndex: number; reason: string; selector: string }[] = [];
   let pairedTwoBefore = 0;
   let zeroValueNoNative = 0;
+  type Shape = 'adjacent' | 'twoBefore' | 'zeroValueNoNative';
+  const shapeRows: Record<Shape, Row[]> = { adjacent: [], twoBefore: [], zeroValueNoNative: [] };
   for (const u of usdcLogs) {
     if (matches(nativeAt.get(`${u.txHash}:${u.logIndex - 1}`), u)) {
       paired += 1;
+      shapeRows.adjacent.push(u);
       continue;
     }
-    // a USDC burn emits the native log, then a non-Transfer 0x3600 log, then the Transfer: paired two logs earlier
+    // a native log two logs earlier with one other log in between (observed on burns)
     if (matches(nativeAt.get(`${u.txHash}:${u.logIndex - 2}`), u)) {
       pairedTwoBefore += 1;
+      shapeRows.twoBefore.push(u);
       continue;
     }
     if (u.value === 0n && nativeAt.get(`${u.txHash}:${u.logIndex - 1}`) === undefined) {
       zeroValueNoNative += 1; // a zero-value ERC-20 transfer moves nothing, so there is no native log to pair
+      shapeRows.zeroValueNoNative.push(u);
       continue;
     }
     const n = nativeAt.get(`${u.txHash}:${u.logIndex - 1}`);
@@ -175,10 +234,45 @@ async function readonlyProbe(): Promise<void> {
           : `value mismatch (native ${n.value}, erc20 ${u.value})`;
     unpaired.push({ txHash: u.txHash, blockNumber: u.blockNumber, logIndex: u.logIndex, reason, selector: '' });
   }
+  // one recorded sample per shape: the transaction's logs with emitter, topic0 and decoded Transfer fields
+  const KNOWN_TOPICS: Record<string, string> = {
+    [toEventSelector('Transfer(address,address,uint256)')]: 'Transfer(address,address,uint256)',
+    [toEventSelector('Burn(address,uint256)')]: 'Burn(address,uint256) (topic0 hash match only; parameter names and indexing not checked)',
+  };
+  const decodeLogFields = (l: { topics: readonly Hex[]; data: Hex }): { from: string; to: string; value: string } | null =>
+    l.topics[0] === toEventSelector('Transfer(address,address,uint256)') && l.topics.length === 3 && l.data.length === 66
+      ? { from: getAddress(`0x${l.topics[1]!.slice(26)}`), to: getAddress(`0x${l.topics[2]!.slice(26)}`), value: BigInt(l.data).toString() }
+      : null;
+  const sampleShape = async (shape: Shape): Promise<unknown> => {
+    const u = shapeRows[shape][0];
+    if (u === undefined) return null;
+    const rc = await client.getTransactionReceipt({ hash: u.txHash });
+    const logs = rc.logs.map((l) => ({
+      logIndex: String(l.logIndex),
+      emitter: getAddress(l.address),
+      topic0: l.topics[0] ?? null,
+      knownSignature: l.topics[0] === undefined ? null : (KNOWN_TOPICS[l.topics[0]] ?? null),
+      transfer: decodeLogFields(l),
+    }));
+    const interveningLogs = shape === 'twoBefore' ? logs.filter((l) => Number(l.logIndex) === u.logIndex - 1) : [];
+    return { txHash: u.txHash, blockNumber: u.blockNumber.toString(), usdcTransferLogIndex: String(u.logIndex), interveningLogs, logs };
+  };
+  const toZero = (shape: Shape): string => String(shapeRows[shape].filter((r) => r.to === ZERO_ADDRESS).length);
+  const shapeSamples = { adjacent: await sampleShape('adjacent'), twoBefore: await sampleShape('twoBefore'), zeroValueNoNative: await sampleShape('zeroValueNoNative') };
+  const toZeroCounts = { adjacent: toZero('adjacent'), twoBefore: toZero('twoBefore'), zeroValueNoNative: toZero('zeroValueNoNative') };
   for (const x of unpaired.slice(0, 5)) x.selector = (await client.getTransaction({ hash: x.txHash })).input.slice(0, 10);
   out(`USDC Transfer logs paired with the immediately preceding (logIndex-1) 0xff..fe log of value x 10^12: ${paired} of ${usdcLogs.length}`);
-  out(`USDC Transfer logs paired with the 0xff..fe log at logIndex-2 (another 0x3600 log in between, e.g. burn): ${pairedTwoBefore}`);
+  out(`USDC Transfer logs paired with the 0xff..fe log at logIndex-2 (one other log in between): ${pairedTwoBefore}`);
   out(`zero-value USDC Transfer logs with no 0xff..fe log (nothing moved): ${zeroValueNoNative}`);
+  out(`USDC Transfer logs whose recipient is the zero address, per shape: adjacent ${toZeroCounts.adjacent}, logIndex-2 ${toZeroCounts.twoBefore}, zero-value ${toZeroCounts.zeroValueNoNative}`);
+  for (const [shape, sample] of Object.entries(shapeSamples)) {
+    out(`sample (${shape}): ${sample === null ? 'none in range' : ''}`);
+    if (sample !== null) {
+      const sm = sample as { txHash: string; blockNumber: string; usdcTransferLogIndex: string; logs: { logIndex: string; emitter: string; topic0: string | null; knownSignature: string | null; transfer: { from: string; to: string; value: string } | null }[] };
+      out(`  tx ${sm.txHash} block ${sm.blockNumber}, USDC Transfer at logIndex ${sm.usdcTransferLogIndex}`);
+      for (const l of sm.logs) out(`    logIndex ${l.logIndex} emitter ${l.emitter} topic0 ${l.topic0}${l.knownSignature === null ? '' : ` = ${l.knownSignature}`}${l.transfer === null ? '' : ` from ${l.transfer.from} to ${l.transfer.to} value ${l.transfer.value}`}`);
+    }
+  }
   out(`USDC Transfer logs with no matching 0xff..fe log at logIndex-1 or logIndex-2: ${unpaired.length}`);
   for (const x of unpaired.slice(0, 5)) out(`  unpaired: tx ${x.txHash} block ${x.blockNumber} logIndex ${x.logIndex} selector ${x.selector}: ${x.reason}`);
   out();
@@ -329,27 +423,14 @@ async function readonlyProbe(): Promise<void> {
 
   // 8. historical state
   out('== historical state');
-  const hist: { block: string; ethCall: string; getBalance: string; getBlock: string } = { block: '1000', ethCall: '', getBalance: '', getBlock: '' };
-  try {
-    const d = await client.readContract({ address: USDC, abi: erc20Abi, functionName: 'decimals', blockNumber: 1000n });
-    hist.ethCall = `served: decimals() = ${d}`;
-  } catch (e) {
-    hist.ethCall = `error: ${e instanceof Error ? e.message.split('\n')[0] : 'unknown'}`;
-  }
-  try {
-    hist.getBalance = `served: ${await client.getBalance({ address: nativePick.from, blockNumber: 1000n })}`;
-  } catch (e) {
-    hist.getBalance = `error: ${e instanceof Error ? e.message.split('\n')[0] : 'unknown'}`;
-  }
-  try {
-    const b = await client.getBlock({ blockNumber: 1000n });
-    hist.getBlock = `served: hash ${b.hash}`;
-  } catch (e) {
-    hist.getBlock = `error: ${e instanceof Error ? e.message.split('\n')[0] : 'unknown'}`;
-  }
-  out(`eth_call decimals() at block 1000: ${hist.ethCall}`);
-  out(`eth_getBalance at block 1000: ${hist.getBalance}`);
-  out(`eth_getBlockByNumber 1000: ${hist.getBlock}`);
+  const hist = {
+    block: '1000',
+    ethCall: await historical(async () => `decimals() = ${await client.readContract({ address: USDC, abi: erc20Abi, functionName: 'decimals', blockNumber: 1000n })}`),
+    getBalance: await historical(async () => `${await client.getBalance({ address: nativePick.from, blockNumber: 1000n })}`),
+    getBlock: await historical(async () => `hash ${(await client.getBlock({ blockNumber: 1000n })).hash}`),
+  };
+  for (const [name, o] of [['eth_call decimals() at block 1000', hist.ethCall], ['eth_getBalance at block 1000', hist.getBalance], ['eth_getBlockByNumber 1000', hist.getBlock]] as const)
+    out(`${name}: ${o.outcome}${o.retried ? ' (after one retry)' : ''}: ${o.detail}`);
   out();
 
   // 9. machine-readable evidence
@@ -362,9 +443,10 @@ async function readonlyProbe(): Promise<void> {
     usdcDecimals: String(decimals),
     baseFeeWei: baseFee.toString(),
     codeLengthHex: { usdc: String(code.usdc), multicall3: String(code.multicall3), permit2: String(code.permit2), nativeEmitter: String(code.nativeEmitter) },
+    getLogsRequests: { usdc: { ...scanSummary.usdc, log: usdcScan.requests }, nativeEmitter: { ...scanSummary.nativeEmitter, log: nativeScan.requests } },
     logCounts: { usdc: String(usdcLogs.length), nativeEmitter: String(nativeLogs.length) },
     testnetEmitsNativeEmitterLogs: emitsNative,
-    pairing: { usdcLogs: String(usdcLogs.length), pairedAdjacent: String(paired), pairedTwoBefore: String(pairedTwoBefore), zeroValueNoNative: String(zeroValueNoNative), unpaired: unpaired.slice(0, 10).map((x) => ({ ...x, blockNumber: x.blockNumber.toString() })) },
+    pairing: { usdcLogs: String(usdcLogs.length), pairedAdjacent: String(paired), pairedTwoBefore: String(pairedTwoBefore), zeroValueNoNative: String(zeroValueNoNative), toZeroAddress: toZeroCounts, samples: shapeSamples, unpaired: unpaired.slice(0, 10).map((x) => ({ ...x, blockNumber: x.blockNumber.toString() })) },
     nativeOnlyTransfer: {
       txHash: nativeTx,
       blockNumber: nativePick.row.blockNumber.toString(),

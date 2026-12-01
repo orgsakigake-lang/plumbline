@@ -71,24 +71,24 @@ describe('real Arc Testnet receipts', () => {
     }
   });
 
-  it('the native transfer to the settlement contract yields one NATIVE_MOVEMENT of 0x41b507f40ac2f5 base units', () => {
+  it('the native transfer to the settlement contract yields one NATIVE_MOVEMENT of 0x13dffe9e6af780 base units', () => {
     const c = arc(TESTNET_RECIPIENT);
     const out = classifyTransaction(decodeLogs(testnetNative, c), c);
     expect(out.entries).toHaveLength(1);
     const e = out.entries[0]!;
     expect(e.entryType).toBe('NATIVE_MOVEMENT');
     expect(e.anchor).toEqual({
-      blockNumber: 0x479d00cn,
-      blockHash: '0x24b8ea3c9b853521a2b4a8b58b2d41516efec3be7ddea6066b3576c1425e432c',
-      txIndex: 4,
-      logIndex: 24,
-      txHash: '0x6b4b47df8d816f2accd06796a4053a4cc2dae959fb063d636f1959c0a3c25f9f',
+      blockNumber: 0x479d3e0n,
+      blockHash: '0x7259125c3f16910c01f10c12da1440d4a566d11c98903a25d83fd35697d0d4d2',
+      txIndex: 2,
+      logIndex: 0,
+      txHash: '0xa1e141efa9c250b69f558e06d080b8eb3a420770fd13829a8474763440408cc5',
     });
     expect(e.postings).toEqual([
-      { account: { asset: 'USDC_NATIVE', class: 'EXTERNAL_NATIVE', wallet: null }, direction: 'DEBIT', amount: 0x41b507f40ac2f5n },
-      { account: { asset: 'USDC_NATIVE', class: 'SETTLEMENT_CONTRACT', wallet: TESTNET_RECIPIENT }, direction: 'CREDIT', amount: 0x41b507f40ac2f5n },
+      { account: { asset: 'USDC_NATIVE', class: 'EXTERNAL_NATIVE', wallet: null }, direction: 'DEBIT', amount: 0x13dffe9e6af780n },
+      { account: { asset: 'USDC_NATIVE', class: 'SETTLEMENT_CONTRACT', wallet: TESTNET_RECIPIENT }, direction: 'CREDIT', amount: 0x13dffe9e6af780n },
     ]);
-    expect(out.events.map((ev) => [ev.logIndex, ev.address, ev.decoded['value']])).toEqual([[24, NATIVE, '18494919249937141']]);
+    expect(out.events.map((ev) => [ev.logIndex, ev.address, ev.decoded['value']])).toEqual([[0, NATIVE, '5594309230000000']]);
   });
 
   it('in the paired receipt every native log value equals the adjacent USDC log value × 10^12', () => {
@@ -104,18 +104,42 @@ describe('real Arc Testnet receipts', () => {
     }
   });
 
-  it('the probe record accounts for every USDC Transfer log in the scanned range and found no unexplained one', () => {
+  it('the probe record: sampled shapes satisfy the x 10^12 relation, the burn-shape sample has an intervening 0x3600 log, and getLogs accepted the whole range', () => {
+    type Sample = {
+      txHash: string;
+      usdcTransferLogIndex: string;
+      interveningLogs: { emitter: string; topic0: string }[];
+      logs: { logIndex: string; emitter: string; topic0: string; transfer: { from: string; to: string; value: string } | null }[];
+    };
     const probe = JSON.parse(readFileSync(new URL('./fixtures/arc-testnet-probe.json', import.meta.url), 'utf8')) as {
       chainId: string;
       testnetEmitsNativeEmitterLogs: boolean;
-      pairing: { usdcLogs: string; pairedAdjacent: string; pairedTwoBefore: string; zeroValueNoNative: string; unpaired: unknown[] };
+      getLogsRequests: { usdc: { largestAccepted: string; failures: string } };
+      pairing: { toZeroAddress: Record<string, string>; unpaired: unknown[]; samples: { adjacent: Sample; twoBefore: Sample; zeroValueNoNative: Sample } };
       rounding: { verdict: string };
     };
     expect(probe.chainId).toBe('5042002');
     expect(probe.testnetEmitsNativeEmitterLogs).toBe(true);
-    const p = probe.pairing;
-    expect(BigInt(p.pairedAdjacent) + BigInt(p.pairedTwoBefore) + BigInt(p.zeroValueNoNative)).toBe(BigInt(p.usdcLogs));
-    expect(p.unpaired).toEqual([]);
+    expect(probe.getLogsRequests.usdc.largestAccepted).toBe('2000');
+    expect(probe.pairing.unpaired).toEqual([]);
     expect(probe.rounding.verdict).toBe('floor');
+    const at = (s: Sample, i: number) => s.logs.find((l) => l.logIndex === String(i))!;
+    for (const sample of [probe.pairing.samples.adjacent, probe.pairing.samples.twoBefore]) {
+      const u = at(sample, Number(sample.usdcTransferLogIndex));
+      const native = sample === probe.pairing.samples.adjacent ? at(sample, Number(sample.usdcTransferLogIndex) - 1) : at(sample, Number(sample.usdcTransferLogIndex) - 2);
+      expect(u.emitter).toBe(USDC);
+      expect(native.emitter).toBe(NATIVE);
+      expect(native.transfer?.from).toBe(u.transfer?.from);
+      expect(native.transfer?.to).toBe(u.transfer?.to);
+      expect(BigInt(native.transfer!.value)).toBe(BigInt(u.transfer!.value) * 10n ** 12n);
+    }
+    const burn = probe.pairing.samples.twoBefore;
+    expect(burn.interveningLogs).toHaveLength(1);
+    expect(burn.interveningLogs[0]!.emitter).toBe(USDC);
+    expect(burn.interveningLogs[0]!.topic0).not.toBe(at(burn, Number(burn.usdcTransferLogIndex)).topic0);
+    expect(at(burn, Number(burn.usdcTransferLogIndex)).transfer?.to).toBe('0x0000000000000000000000000000000000000000');
+    const zero = probe.pairing.samples.zeroValueNoNative;
+    expect(zero.logs.some((l) => l.emitter === NATIVE)).toBe(false);
+    expect(at(zero, Number(zero.usdcTransferLogIndex)).transfer?.value).toBe('0');
   });
 });

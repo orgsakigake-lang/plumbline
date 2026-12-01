@@ -2,15 +2,14 @@
 
 An **unaudited reference implementation**. The token (tTBILL) is **unbacked**: no Treasury bills behind it, no redemption right, no offer to anyone. Everything below runs on **Arc Testnet only** (chain id `5042002`). Nothing in this document deploys to mainnet.
 
-Network facts used here: RPC `https://rpc.testnet.arc.io`, explorer `https://explorer.testnet.arc.io` (Blockscout), faucet `https://faucet.circle.com`, base fee 20 gwei, USDC `0x3600000000000000000000000000000000000000` (native gas asset; 6-decimal ERC-20 interface), Multicall3 `0xcA11bde05977b3631167028862bE2a173976CA11`.
+Network facts used here: RPC `https://rpc.testnet.arc.io`, explorer `https://explorer.testnet.arc.io` (this URL comes from the project brief and was not independently verified by the author of this document; that it is a Blockscout instance, and the `/api/` verifier path in step 8, are assumptions to confirm), faucet `https://faucet.circle.com`, base fee 20 gwei, USDC `0x3600000000000000000000000000000000000000` (native gas asset; 6-decimal ERC-20 interface), Multicall3 `0xcA11bde05977b3631167028862bE2a173976CA11`.
 
 **Arc Testnet emits the `0xffff…fffe` native-transfer logs** (measured by the probe, see spec §2 and `packages/runner/test/fixtures/arc-testnet-probe.json`), so the testnet runner configuration sets `NATIVE_TRANSFER_LOG_ADDRESS=0xfffffffffffffffffffffffffffffffffffffffe`. Do not leave it empty on testnet.
 
 ## Rules for keys and secrets (read first)
 
-- Private keys live only in Foundry keystores (`~/.foundry/keystores`), created with `cast wallet import <name> --interactive`. Every later `cast` and `forge` command uses `--account <name>` and prompts for the keystore password.
-- No command in this document takes a raw private key on the command line. The one place a key is needed in an environment variable (the `--sign` probe, step 18) is filled from the keystore by command substitution, so it never appears in a command line or in shell history; unset it right after.
-- `cast wallet new` prints a key to the terminal: run it in a terminal you will close, copy the key straight into the `cast wallet import` prompt, and clear the scrollback. Do not paste it anywhere else.
+- Private keys live only in Foundry keystores (`~/.foundry/keystores`), generated straight into the keystore with `cast wallet new ~/.foundry/keystores <name>` (the key is never displayed and never typed). Every later `cast` and `forge` command uses `--account <name>` and prompts for the keystore password. (If you already have a key, `cast wallet import <name> --interactive` imports it through a hidden prompt.)
+- No command in this document takes a raw private key on the command line. The one place a key is needed in an environment variable (the `--sign` probe, step 19) is filled from the keystore by command substitution, so it never appears in a command line or in shell history; unset it right after.
 - `DATABASE_URL` is read from a hidden prompt (`read -rs`) or from `gh secret set`'s prompt, never typed as an argument and never written to a file in the repo.
 - Keep a shell that has `DATABASE_URL` exported out of any recording or screen share.
 
@@ -30,15 +29,14 @@ pnpm lint && pnpm typecheck && pnpm -F @arc-dvp/runner test
 Success: every tool prints a version (node 22+), install finishes, lint, typecheck and the runner tests pass, `forge build` compiles with no errors.
 If it fails: fix the local toolchain first (`foundryup`, `corepack enable`); do not continue on a red tree.
 
-## 2. Create the wallets and import them into the keystore
+## 2. Create the wallets directly in the Foundry keystore
 
 Seven accounts: `deployer`, `admin` (stand-in for the timelock's proposer/executor; on mainnet this would be a Safe), `issuer`, `agent`, `officer`, and two investors `alice` (seller) and `bob` (buyer). `deployer` must be a different address from `admin`: the deploy check fails if the deployer holds any role.
 
 For each name in `deployer admin issuer agent officer alice bob`:
 
 ```sh
-cast wallet new                              # prints Address and Private key; keep the terminal private
-cast wallet import deployer --interactive    # paste the private key at the hidden prompt, then choose a keystore password
+cast wallet new ~/.foundry/keystores deployer   # prompts for a keystore password (hidden); prints only the address
 ```
 
 Then record the addresses (not secret):
@@ -48,7 +46,7 @@ for n in deployer admin issuer agent officer alice bob; do printf '%s ' "$n"; ca
 ```
 
 Success: seven lines, each name with a distinct `0x…` address. `ls ~/.foundry/keystores` lists the seven files.
-If it fails: `cast wallet import` refusing an existing name means that name is already imported; pick another name or delete the old file deliberately.
+If it fails: if the directory does not exist, `mkdir -p ~/.foundry/keystores` first. If a name already exists, pick another name or delete the old file deliberately.
 
 Export the addresses for the later steps (addresses only, no keys):
 
@@ -80,7 +78,7 @@ git push -u origin slice-1
 ```
 
 Success: `gh repo view --web` opens the repository and `git log origin/slice-1 -1` equals your local `HEAD`.
-If it fails: `gh auth login`; if the name is taken, choose another. The workflow in `.github/workflows/sync-reconcile.yml` does nothing until step 16 because its variables are unset, and `schedule` runs only on the default branch: make `slice-1` the default branch (or merge it into `main`) before step 16.
+If it fails: `gh auth login`; if the name is taken, choose another. The workflow in `.github/workflows/sync-reconcile.yml` does nothing until step 17 because its variables are unset; step 16 puts it on the default branch.
 
 ## 5. Create the Neon database and apply the migrations
 
@@ -141,7 +139,9 @@ export START_BLOCK=$(jq -r .deploymentBlock $D)
 
 ## 8. Verify the source on the explorer
 
-The explorer is Blockscout. For each contract (shown for the token; repeat for the others, taking the constructor arguments from the `broadcast` run file or the explorer's creation transaction):
+**First confirm the explorer and its verifier API URL.** `https://explorer.testnet.arc.io` and its Blockscout-style `/api/` path were taken from the project brief and not independently verified. Open the explorer in a browser, open any contract address, and check that it offers a "Verify & Publish" option; Blockscout instances also serve `<explorer>/api/v2/stats` as JSON (`curl -s https://explorer.testnet.arc.io/api/v2/stats | head -c 200`). If the API base differs, adjust `--verifier-url` below (and `--verifier` if it is Etherscan-compatible: `--verifier etherscan` with an API key). If you cannot get `forge verify-contract` to work, skip verification, note which contracts are unverified (item 5 of "What to send back"), and continue: nothing later depends on it.
+
+For each contract (shown for the token; repeat for the others, taking the constructor arguments from the `broadcast` run file or the explorer's creation transaction):
 
 ```sh
 cd contracts
@@ -174,7 +174,7 @@ The workflow `.github/workflows/sync-reconcile.yml` reads exactly these names:
 | `MULTICALL3_ADDRESS` | variable | `0xcA11bde05977b3631167028862bE2a173976CA11` | fixed |
 | `START_BLOCK` | variable | `deploymentBlock` | `contracts/deployments/5042002.json` |
 | `FINALITY_DEPTH` | variable | `2` | a conservative choice, not a measured value |
-| `LOG_RANGE_SIZE` | variable | `2000` | the probe's `getLogs` accepted a 2,000-block range (see fixture) |
+| `LOG_RANGE_SIZE` | variable | `2000` | measured: in the probe a single `getLogs` over 2,000 blocks was accepted for both emitters with no refusal (`getLogsRequests` in `arc-testnet-probe.json`; the largest accepted range equals the largest tried, so this is a safe value, not a discovered limit). Lower it if the RPC ever refuses |
 | `MAX_STALENESS_BLOCKS` | variable | `20000` | Arc Testnet's block time was about 0.5 s when measured, so an hour is about 7,000 blocks; 20,000 tolerates a late or skipped hourly run |
 
 The workflow sets `DB_DRIVER=neon` itself.
@@ -310,7 +310,21 @@ With `FINALITY_DEPTH=2` the very latest blocks are not indexed yet: if you just 
 
 In the Neon SQL editor: `select snapshot_id, status, block_number from recon_snapshots order by snapshot_id desc limit 3;` should show your `MATCH`. Capture it for the write-up.
 
-## 16. Enable the workflow
+## 16. Put the workflow file on the default branch
+
+GitHub runs `schedule` triggers only from the repository's default branch, and `gh workflow run` can dispatch only a workflow file that exists there. The deployment record from step 7 must be on the branch too if you want it published.
+
+```sh
+git add contracts/deployments/5042002.json && git commit -m "docs: Arc Testnet deployment record"   # only if you want it in the repo
+gh repo view --json defaultBranchRef --jq .defaultBranchRef.name       # note the name, usually main
+git push origin slice-1:<default-branch>                              # or open a pull request and merge it
+git ls-tree -r origin/<default-branch> --name-only | grep sync-reconcile.yml
+```
+
+Success: the last command prints `.github/workflows/sync-reconcile.yml`. If you keep `slice-1` as the working branch instead, change the default branch in the repository settings to `slice-1`.
+If it fails: a rejected push means the default branch has history you do not have: fetch it and merge, or use a pull request.
+
+## 17. Enable the workflow
 
 ```sh
 gh workflow run sync-reconcile.yml
@@ -320,7 +334,7 @@ gh run watch
 Success: the run finishes green; `pnpm runner gate` (locally) shows `gate: OPEN` and a new `MATCH` snapshot exists. The cron (`17 * * * *`) then runs hourly. Exit 4 is reported as a notice, not a failure.
 If it fails: open the failing step's log (it prints only sanitised, line-oriented output). An empty `${{ vars.X }}` surfaces as `invalid configuration: X: missing`: set the variable (step 9). A `DATABASE_URL` pointing at the pooled host surfaces as lock or connection errors: replace the secret with the direct string.
 
-## 17. The public demo on testnet: `simulate-break` and `resolve-break`
+## 18. The public demo on testnet: `simulate-break` and `resolve-break`
 
 `simulate-break` posts a deliberately false, balanced `MANUAL` adjustment into the ledger (1 base unit of alice's tTBILL to `SUSPENSE`); the next reconcile must `BREAK` and close the gate; only an `ISSUER_ADMIN_ROLE` holder's signature reopens it. Use the shell from step 14.
 
@@ -353,22 +367,22 @@ pnpm runner gate                 # expect: gate: OPEN
 Success: the BREAK run exits 2 and names alice (chain balance vs ledger one unit lower); `resolve-break` prints `resolve-break: resolution <id> for snapshot <SNAP> signed by <issuer address> (ISSUER_ADMIN_ROLE); reversing entry <id>`; the next `run` is `MATCH` (exit 0) and `gate` is `OPEN`.
 If it fails: a signature that recovers to an address without `ISSUER_ADMIN_ROLE` is refused and nothing is written (sign again with `--account issuer`). If the ledger changed between steps a and c (for example the hourly workflow ran and added a snapshot, or another adjustment was posted), the signature no longer matches: repeat from step a. While the BREAK is open the hourly workflow run exits 2 and shows red: that is the demo. Resolve it before leaving the repository unattended. Never run `simulate-break` on mainnet (the CLI refuses it without an explicit flag; do not pass it).
 
-## 18. The signing probe (one 1-wei transfer)
+## 19. The signing probe (one 1-wei transfer)
 
-The read-only probe has already been run and its results are committed (spec §2 and `packages/runner/test/fixtures/arc-testnet-*.json`). The signing probe sends **one** native transfer of 1 wei (10^-18 USDC) and prints `eth_getBalance` and `balanceOf` for both parties before and after: this settles how a sub-micro-USDC balance change appears through the 6-decimal interface and whether a 1-wei transfer emits a `0xffff…fffe` log.
+The read-only probe has already been run and its results are committed (spec §2 and `packages/runner/test/fixtures/arc-testnet-*.json`). The signing probe sends **one** native transfer of 1 wei (10^-18 USDC) and prints `eth_getBalance` and `balanceOf` for both parties before and after: this settles how a sub-micro-USDC balance change appears through the 6-decimal interface (a third party's 1-wei transfer was already seen to emit a `0xffff…fffe` log of value 1; spec §2).
 
 Use a throwaway account that holds only a little faucet USDC, never one of the role keys:
 
 ```sh
-cast wallet new                                   # note the address; keep the terminal private
-cast wallet import probe --interactive            # then fund that address from the faucet (step 3)
+cast wallet new ~/.foundry/keystores probe        # note the printed address, then fund it from the faucet (step 3)
 export PROBE_PRIVATE_KEY=$(cast wallet decrypt-keystore probe | awk '{print $NF}')   # prompts for the keystore password
 export PROBE_RECIPIENT=$BOB                        # any address other than the sender
-pnpm probe -- --sign | tee probe-sign-output.txt   # sends exactly one transaction; asks nothing else
+OUT=$(mktemp -d)                                   # outside the repository
+pnpm probe -- --sign | tee "$OUT/probe-sign-output.txt"   # sends exactly one transaction; asks nothing else
 unset PROBE_PRIVATE_KEY
 ```
 
-The key reaches the script only through the `PROBE_PRIVATE_KEY` environment variable of this shell (command substitution: it is not part of any command line and not written to history). The script refuses to run without it, refuses any chain id other than 5042002, prints the sender address and sends no other transaction. Delete `probe-sign-output.txt` after you have copied it out (it holds addresses and balances, no key), or move it outside the repository.
+The key reaches the script only through the `PROBE_PRIVATE_KEY` environment variable of this shell (command substitution: it is not part of any command line and not written to history). The script refuses to run without it, refuses any chain id other than 5042002, prints the sender address and sends no other transaction. The output file is in the temporary directory printed by `echo "$OUT"` (it holds addresses and balances, no key); copy it out and delete the directory when done.
 
 Success: the output ends with the receipt (`status success`) and shows, for sender and recipient, native, ERC-20, `native/10^12`, `native%10^12` and whether `erc20 == floor(native/10^12)`. Note whether the receipt contains a `0xffff…fffe` log for the 1-wei transfer.
 If it fails: `PROBE_PRIVATE_KEY is not set`: the export did not run (wrong keystore password). `insufficient funds`: fund the probe account.
@@ -379,8 +393,8 @@ If it fails: `PROBE_PRIVATE_KEY is not set`: the export did not run (wrong keyst
 
 1. `contracts/deployments/5042002.json` (deployed addresses and `deploymentBlock`).
 2. The block number and snapshot id of the **first `MATCH`** snapshot (step 14), and the explorer link of the settlement transaction (step 13).
-3. The `simulate-break` / `resolve-break` transcript from step 17 (the terminal output, including the `BREAK` diff, the printed plan, the resolution line and the final `MATCH`/`OPEN`).
-4. The signing-probe output from step 18 (`probe-sign-output.txt`).
+3. The `simulate-break` / `resolve-break` transcript from step 18 (the terminal output, including the `BREAK` diff, the printed plan, the resolution line and the final `MATCH`/`OPEN`).
+4. The signing-probe output from step 19 (`$OUT/probe-sign-output.txt`).
 5. A list of the contracts you could not verify on the explorer (step 8), if any.
 
 ## Do not
