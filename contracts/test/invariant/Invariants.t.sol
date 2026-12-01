@@ -23,6 +23,7 @@ contract InvariantsTest is BaseTest {
 
     function setUp() public override {
         super.setUp();
+        vm.warp(1_767_225_600); // realistic clock so an expired deadline (now - 1) is representable
         usdc = new MockUSDC();
         dvp = new AtomicDvPSettlement(
             IRoleRegistry(address(roles)), ITreasuryToken(address(token)), IERC20(address(usdc))
@@ -163,6 +164,12 @@ contract InvariantsTest is BaseTest {
     /// count a Panic, an empty revert or a false transfer return as unexpected, which fails here.
     function invariant_noUnexpectedOutcomes() public view {
         assertEq(handler.unexpectedOutcomes(), 0, "handler saw a Panic, empty revert or false return");
+    }
+
+    /// @dev Every probe (over-free burn/transfer/freeze/settle; unfunded, mis-signed or expired settle)
+    /// must revert. Replays are covered by invariant_settledAndCancelledAreTerminal.
+    function invariant_probesNeverSucceed() public view {
+        assertEq(handler.unexpectedSuccesses(), 0, "a call that must revert succeeded");
     }
 
     function afterInvariant() public view {

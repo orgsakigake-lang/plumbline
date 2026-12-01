@@ -8,12 +8,18 @@ import {AtomicDvPSettlement} from "../../src/AtomicDvPSettlement.sol";
 import {MaxHoldersModule} from "../../src/modules/MaxHoldersModule.sol";
 import {IAtomicDvPSettlement} from "../../src/interfaces/IAtomicDvPSettlement.sol";
 import {IIdentityRegistry} from "../../src/interfaces/IIdentityRegistry.sol";
+import {ITreasuryToken} from "../../src/interfaces/ITreasuryToken.sol";
+import {IERC20Errors} from "@openzeppelin/contracts/interfaces/draft-IERC6093.sol";
 import {MockUSDC} from "../mocks/MockUSDC.sol";
 
 /// @notice Drives random sequences of every privileged and unprivileged action against the rail.
 /// Inputs are bounded, outcomes are never assumed: every call goes through try/catch, successes are
 /// counted per action, and every revert's data is recorded (a Panic, an empty revert or a false return
-/// is an unexpected outcome).
+/// is an unexpected outcome). Probe actions (names ending OverFree, Unfunded, BadSig, Expired)
+/// deliberately attempt something that must revert: for them "successes" counts rejections, "atReason"
+/// counts rejections with the specific error the probe targets, "intoFrozen" counts attempts made while
+/// the wallet held frozen tokens, and an accepted call increments unexpectedSuccesses. settleReplay
+/// likewise counts rejections; an accepted replay increments replayAccepted.
 contract Handler is Test {
     TreasuryToken public immutable token;
     IdentityRegistry public immutable ids;
@@ -52,11 +58,14 @@ contract Handler is Test {
     bool public capBreachedByForce;
     uint256 public replayAccepted;
     uint256 public unexpectedOutcomes;
+    uint256 public unexpectedSuccesses;
 
     // ---- call summary
     string[] internal actionNames;
     mapping(string => uint256) internal calls;
     mapping(string => uint256) internal successes;
+    mapping(string => uint256) internal atReason;
+    mapping(string => uint256) internal intoFrozen;
 
     constructor(
         TreasuryToken token_,
@@ -78,7 +87,7 @@ contract Handler is Test {
         officer = officer_;
         deployer = msg.sender;
         sweepRecipient = makeAddr("sweepRecipient");
-        string[17] memory names = [
+        string[24] memory names = [
             "mint",
             "burn",
             "transfer",
@@ -95,7 +104,14 @@ contract Handler is Test {
             "settleReplay",
             "cancel",
             "donateUsdcToDvp",
-            "sweepUsdc"
+            "sweepUsdc",
+            "burnOverFree",
+            "transferOverFree",
+            "freezeOverFree",
+            "settleOverFree",
+            "settleUnfunded",
+            "settleBadSig",
+            "settleExpired"
         ];
         for (uint256 i = 0; i < names.length; i++) {
             actionNames.push(names[i]);
@@ -129,10 +145,25 @@ contract Handler is Test {
         }
     }
 
-    /// @dev Burns at most half the free balance so supply is not drained faster than mint refills it.
+    /// @dev 1 in 4 calls probe a burn above the free balance (must revert); 1 in 4 burn the whole free
+    /// balance (takes an unfrozen holder to zero); otherwise at most half the free balance.
     function burn(uint256 actorSeed, uint256 amount) external {
         address from = _holder(actorSeed);
-        amount = bound(amount, 0, token.freeBalanceOf(from) / 2);
+        uint256 mode = _roll(amount, 4);
+        if (mode == 0) {
+            amount = _overFree(from, amount);
+            _call("burnOverFree");
+            _noteFrozen("burnOverFree", from);
+            vm.prank(issuer);
+            try token.burn(from, amount) {
+                _unexpectedSuccess();
+            } catch (bytes memory err) {
+                _rejected("burnOverFree", err, ITreasuryToken.InsufficientFreeBalance.selector);
+            }
+            return;
+        }
+        uint256 free = token.freeBalanceOf(from);
+        amount = mode == 1 ? free : bound(amount, 0, free / 2);
         _call("burn");
         vm.prank(issuer);
         try token.burn(from, amount) {
@@ -144,9 +175,23 @@ contract Handler is Test {
 
     // =========================================================== holder transfers
 
+    /// @dev 1 in 4 calls probe a transfer above the free balance, i.e. into frozen tokens (must revert).
     function transfer(uint256 fromSeed, uint256 toSeed, uint256 amount) external {
         address from = _holder(fromSeed);
         address to = _actor(toSeed);
+        if (_roll(amount, 4) == 0) {
+            amount = _overFree(from, amount);
+            _call("transferOverFree");
+            _noteFrozen("transferOverFree", from);
+            vm.prank(from);
+            try token.transfer(to, amount) returns (bool) {
+                _credit(to);
+                _unexpectedSuccess();
+            } catch (bytes memory err) {
+                _rejected("transferOverFree", err, ITreasuryToken.InsufficientFreeBalance.selector);
+            }
+            return;
+        }
         amount = bound(amount, 0, token.freeBalanceOf(from));
         uint256 before = token.holderCount();
         _call("transfer");
@@ -162,9 +207,23 @@ contract Handler is Test {
 
     // =========================================================== freezes and pause
 
+    /// @dev 1 in 4 calls probe a freeze above the free balance (must revert FreezeExceedsBalance).
     function freezePartial(uint256 actorSeed, uint256 amount) external {
-        address w = _actor(actorSeed);
-        amount = bound(amount, 0, token.freeBalanceOf(w));
+        address w = _holder(actorSeed);
+        uint256 free = token.freeBalanceOf(w);
+        if (_roll(amount, 4) == 0) {
+            amount = bound(amount, free + 1, free + MAX_MINT);
+            _call("freezeOverFree");
+            _noteFrozen("freezeOverFree", w);
+            vm.prank(officer);
+            try token.freezePartialTokens(w, amount) {
+                _unexpectedSuccess();
+            } catch (bytes memory err) {
+                _rejected("freezeOverFree", err, ITreasuryToken.FreezeExceedsBalance.selector);
+            }
+            return;
+        }
+        amount = bound(amount, 0, free);
         _call("freezePartial");
         vm.prank(officer);
         try token.freezePartialTokens(w, amount) {
@@ -306,18 +365,24 @@ contract Handler is Test {
 
     // =========================================================== settlement
 
-    /// @dev Signs a fresh ticket for two actors. The seller is preferably a holder, the token leg is
-    /// bounded to the seller's free balance and the buyer is topped up with USDC, so failures come from
-    /// gating, not from empty wallets.
+    /// @dev Signs a ticket for two actors. 8 in 12 tickets are well-formed: the seller is preferably a
+    /// holder, the token leg is bounded to the seller's free balance and the buyer is topped up with USDC,
+    /// so failures come from gating. The other 4 in 12 are probes that must revert:
+    ///   OverFree  token leg above the seller's free balance (into frozen tokens when there are any);
+    ///   Unfunded  no top-up and usdcAmount above the buyer's USDC, so the token leg can succeed and
+    ///             the USDC leg then reverts (atomicity);
+    ///   BadSig    seller signature made with the buyer's key;
+    ///   Expired   deadline one second in the past.
     function settle(uint256 sellerSeed, uint256 buyerSeed, uint256 tokenAmount, uint256 usdcAmount) external {
         address seller = _holder(sellerSeed);
-        address buyer = _actor(buyerSeed);
-        buyer = _other(seller, buyer, buyerSeed);
+        address buyer = _other(seller, _actor(buyerSeed), buyerSeed);
+        uint256 mode = _roll(usdcAmount, 12);
         uint256 free = token.freeBalanceOf(seller);
-        tokenAmount = bound(tokenAmount, 1, free == 0 ? 1 : free);
+        tokenAmount = mode == 0 ? _overFree(seller, tokenAmount) : bound(tokenAmount, 1, free == 0 ? 1 : free);
         usdcAmount = bound(usdcAmount, 1, MAX_USDC);
         uint256 have = usdc.balanceOf(buyer);
-        if (have < usdcAmount) _mintUsdc(buyer, usdcAmount - have);
+        if (mode == 1) usdcAmount += have;
+        else if (have < usdcAmount) _mintUsdc(buyer, usdcAmount - have);
 
         IAtomicDvPSettlement.Trade memory t = IAtomicDvPSettlement.Trade({
             seller: seller,
@@ -325,18 +390,31 @@ contract Handler is Test {
             tokenAmount: tokenAmount,
             usdcAmount: usdcAmount,
             nonce: nextNonce++,
-            deadline: uint64(block.timestamp + 1 hours)
+            deadline: mode == 3 ? uint64(block.timestamp - 1) : uint64(block.timestamp + 1 hours)
         });
-        uint256 before = token.holderCount();
-        _call("settle");
         (bytes memory sSig, bytes memory bSig) = _signBoth(t);
+        if (mode == 2) sSig = _signWith(keyOf[buyer], t);
+
+        string memory name;
+        bytes4 want;
+        if (mode == 0) (name, want) = ("settleOverFree", ITreasuryToken.InsufficientFreeBalance.selector);
+        else if (mode == 1) (name, want) = ("settleUnfunded", IERC20Errors.ERC20InsufficientBalance.selector);
+        else if (mode == 2) (name, want) = ("settleBadSig", IAtomicDvPSettlement.InvalidSignature.selector);
+        else if (mode == 3) (name, want) = ("settleExpired", IAtomicDvPSettlement.Expired.selector);
+        else name = "settle";
+
+        uint256 before = token.holderCount();
+        _call(name);
+        if (mode == 0) _noteFrozen(name, seller);
         vm.prank(agent);
         try dvp.settle(t, sSig, bSig) returns (bytes32 id) {
             _track(id, IAtomicDvPSettlement.Status.SETTLED, t);
             _credit(buyer);
-            _afterGatedSuccess("settle", before);
+            if (mode < 4) _unexpectedSuccess();
+            else _afterGatedSuccess("settle", before);
         } catch (bytes memory err) {
-            _onRevert(err);
+            if (mode < 4) _rejected(name, err, want);
+            else _onRevert(err);
         }
     }
 
@@ -428,10 +506,22 @@ contract Handler is Test {
     }
 
     function callSummary() external view {
-        console.log("action               calls   successes");
+        console.log("action               calls successes atReason intoFrozen");
         for (uint256 i = 0; i < actionNames.length; i++) {
             string memory n = actionNames[i];
-            console.log(string.concat(_pad(n, 20), " ", vm.toString(calls[n]), " ", vm.toString(successes[n])));
+            console.log(
+                string.concat(
+                    _pad(n, 20),
+                    " ",
+                    vm.toString(calls[n]),
+                    " ",
+                    vm.toString(successes[n]),
+                    " ",
+                    vm.toString(atReason[n]),
+                    " ",
+                    vm.toString(intoFrozen[n])
+                )
+            );
         }
         console.log("holderCount", token.holderCount(), "settlements tracked", trackedId.length);
     }
@@ -475,8 +565,36 @@ contract Handler is Test {
         return _actor(seed);
     }
 
+    /// @dev An amount the wallet cannot freely move: into its frozen tokens when it has any, otherwise
+    /// just above its balance.
+    function _overFree(address w, uint256 seed) internal view returns (uint256) {
+        uint256 bal = token.balanceOf(w);
+        uint256 free = token.freeBalanceOf(w);
+        return free < bal ? bound(seed, free + 1, bal) : bound(seed, bal + 1, bal + MAX_MINT);
+    }
+
+    /// @dev A probe was rejected, as required. Records the revert and whether it hit the targeted error.
+    function _rejected(string memory name, bytes memory err, bytes4 want) internal {
+        _onRevert(err);
+        successes[name]++;
+        // casting to 'bytes4' is safe because err.length >= 4 is checked first and only the selector is wanted
+        // forge-lint: disable-next-line(unsafe-typecast)
+        if (err.length >= 4 && bytes4(err) == want) atReason[name]++;
+    }
+
+    /// @dev A probe that must revert was accepted; fails invariant_probesNeverSucceed.
+    function _unexpectedSuccess() internal {
+        unexpectedSuccesses++;
+        lastSuccessWasForcedOrRecovery = false;
+    }
+
     function _call(string memory name) internal {
         calls[name]++;
+    }
+
+    /// @dev Counts a probe made while `w` had frozen tokens, i.e. one that reaches into them.
+    function _noteFrozen(string memory name, address w) internal {
+        if (token.getFrozenTokens(w) != 0) intoFrozen[name]++;
     }
 
     function _success(string memory name) internal {
@@ -518,10 +636,12 @@ contract Handler is Test {
     }
 
     function _signBoth(IAtomicDvPSettlement.Trade memory t) internal view returns (bytes memory, bytes memory) {
-        bytes32 digest = dvp.hashTrade(t);
-        (uint8 v1, bytes32 r1, bytes32 s1) = vm.sign(keyOf[t.seller], digest);
-        (uint8 v2, bytes32 r2, bytes32 s2) = vm.sign(keyOf[t.buyer], digest);
-        return (abi.encodePacked(r1, s1, v1), abi.encodePacked(r2, s2, v2));
+        return (_signWith(keyOf[t.seller], t), _signWith(keyOf[t.buyer], t));
+    }
+
+    function _signWith(uint256 key, IAtomicDvPSettlement.Trade memory t) internal view returns (bytes memory) {
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(key, dvp.hashTrade(t));
+        return abi.encodePacked(r, s, v);
     }
 
     /// @dev Records a revert. Custom errors are expected outcomes of gating; a Panic (arithmetic,
