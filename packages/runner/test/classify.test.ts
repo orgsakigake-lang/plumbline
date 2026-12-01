@@ -352,7 +352,25 @@ describe('annotation matching', () => {
     expect(() => run(b)).toThrow(ClassificationError);
   });
 
-  it('an annotation claiming a mint Transfer throws ClassificationError', () => {
+  it('a zero-value Transfer(0x0,to,0) claimed by ForcedTransfer(0x0,to,0) yields no entry and does not throw', () => {
+    const b = new TxBuilder();
+    b.mint(BOB, 0n);
+    b.token('ForcedTransfer', { from: ZERO, to: BOB, amount: 0n, reasonCode: REASON, operator: OPERATOR });
+    const out = run(b);
+    expect(out.entries).toEqual([]);
+    expect(out.events.map((e) => e.eventName)).toEqual(['Transfer', 'ForcedTransfer']);
+  });
+
+  it('a zero-value holder Transfer claimed by ForcedTransfer is stored as events with no entry', () => {
+    const b = new TxBuilder();
+    b.transfer(ALICE, BOB, 0n);
+    b.token('ForcedTransfer', { from: ALICE, to: BOB, amount: 0n, reasonCode: REASON, operator: OPERATOR });
+    const out = run(b);
+    expect(out.entries).toEqual([]);
+    expect(out.events.map((e) => e.eventName)).toEqual(['Transfer', 'ForcedTransfer']);
+  });
+
+  it('a non-zero annotation claiming a mint Transfer throws ClassificationError', () => {
     const b = new TxBuilder();
     b.mint(BOB, 5n);
     b.token('ForcedTransfer', { from: ZERO, to: BOB, amount: 5n, reasonCode: REASON, operator: OPERATOR });

@@ -147,6 +147,36 @@ contract TreasuryTokenAgentTest is BaseTest {
         token.forcedTransfer(alice, bob, 1, REASON);
     }
 
+    function test_forcedTransfer_revertsIfFromIsZeroAddress() public {
+        vm.prank(agent);
+        vm.expectRevert(ITreasuryToken.ZeroAddress.selector);
+        token.forcedTransfer(address(0), bob, 0, REASON);
+    }
+
+    function test_forcedTransfer_revertsIfAmountIsZero() public {
+        _mint(alice, 100 * ONE);
+        vm.prank(agent);
+        vm.expectRevert(ITreasuryToken.ZeroAmount.selector);
+        token.forcedTransfer(alice, bob, 0, REASON);
+    }
+
+    /// Ruling: a court order may move tokens into an address-frozen (held) wallet.
+    function test_forcedTransfer_intoAddressFrozenRecipient_isAllowed() public {
+        _mint(alice, 100 * ONE);
+        vm.prank(officer);
+        token.setAddressFrozen(bob, true);
+
+        vm.prank(agent);
+        token.forcedTransfer(alice, bob, 25 * ONE, REASON);
+
+        assertEq(token.balanceOf(bob), 25 * ONE);
+        assertTrue(token.isFrozen(bob));
+        vm.prank(bob);
+        vm.expectRevert(abi.encodeWithSelector(ITreasuryToken.AddressIsFrozen.selector, bob));
+        // forge-lint: disable-next-line(erc20-unchecked-transfer)
+        token.transfer(alice, 1);
+    }
+
     // ---- recoveryAddress
     function test_recovery_movesBalanceFrozenAndFlag() public {
         _register(newWallet);
@@ -223,6 +253,27 @@ contract TreasuryTokenAgentTest is BaseTest {
         vm.prank(agent);
         vm.expectRevert(ITreasuryToken.SameWallet.selector);
         token.recoveryAddress(alice, alice, REASON);
+    }
+
+    function test_recovery_revertsIfLostWalletIsZeroAddress() public {
+        vm.prank(agent);
+        vm.expectRevert(ITreasuryToken.ZeroAddress.selector);
+        token.recoveryAddress(address(0), bob, REASON);
+    }
+
+    /// Ruling: recovery into an address-frozen wallet is allowed; the wallet stays frozen.
+    function test_recovery_intoAddressFrozenNewWallet_isAllowed() public {
+        _register(newWallet);
+        _mint(alice, 100 * ONE);
+        vm.prank(officer);
+        token.setAddressFrozen(newWallet, true);
+
+        vm.prank(agent);
+        token.recoveryAddress(alice, newWallet, REASON);
+
+        assertEq(token.balanceOf(newWallet), 100 * ONE);
+        assertEq(token.balanceOf(alice), 0);
+        assertTrue(token.isFrozen(newWallet));
     }
 
     // ---- Review Focus 3

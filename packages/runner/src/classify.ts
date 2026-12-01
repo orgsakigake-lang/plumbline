@@ -174,12 +174,14 @@ export function classifyTransaction(events: ChainEventRow[], cfg: Config): Class
       const from = addr(ev, 'from');
       const to = addr(ev, 'to');
       const value = amount(ev, 'value');
+      // A zero-value Transfer moves nothing: no entry, before any claim check (its annotation, if any, is kept as
+      // an event). A deployed token may differ from ours and emit Transfer(0x0,to,0) + ForcedTransfer(0x0,to,0,...).
+      if (value === 0n) return null;
       if (from === ZERO && to === ZERO) throw new ClassificationError(`token Transfer ${ev.txHash}:${ev.logIndex} is from and to 0x0`);
       const claim = claims.get(ev.logIndex);
       if (claim !== undefined && (from === ZERO || to === ZERO)) {
         throw new ClassificationError(`token Transfer ${ev.txHash}:${ev.logIndex} is a mint or burn but is claimed as ${claim.kind}`);
       }
-      if (value === 0n) return null;
       if (from === ZERO) return entry('MINT', ev, ISSUANCE, ttbill('HOLDER_AVAILABLE', to), value);
       if (to === ZERO) return entry('BURN', ev, ttbill('HOLDER_AVAILABLE', from), ISSUANCE, value);
       const debit = ttbill('HOLDER_AVAILABLE', from);

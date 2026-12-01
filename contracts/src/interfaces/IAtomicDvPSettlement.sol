@@ -17,6 +17,9 @@ interface IAtomicDvPSettlement {
         address buyer;
         uint256 tokenAmount; // tTBILL base units (6 dec)
         uint256 usdcAmount; // USDC base units (6 dec, ERC-20 interface)
+        /// One nonce per (seller, buyer) per quote. settlementId = keccak(chainId, contract, nonce, seller, buyer)
+        /// does NOT cover the amounts or the deadline: two tickets with the same (nonce, seller, buyer) share one
+        /// id, so at most one of them can settle and `cancel` kills all of them. A re-quote MUST use a fresh nonce.
         uint256 nonce;
         uint64 deadline;
     }

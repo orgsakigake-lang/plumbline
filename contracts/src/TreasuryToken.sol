@@ -137,8 +137,15 @@ contract TreasuryToken is ERC20, Pausable, ITreasuryToken {
     }
 
     // ---- transfer-agent powers
+    /// @notice Moves `amount` from `from` to `to` on a transfer agent's authority (e.g. a court order).
+    /// `to` must be verified. Sender freezes, pause and compliance modules are ignored. A recipient that is
+    /// address-frozen is ALLOWED: a court order may move tokens into a held wallet, which stays frozen.
+    /// Reverts when `from` is the zero address (that would be a mint) or `amount` is zero (an annotated
+    /// zero-value Transfer carries no economic meaning and is refused at the source).
     /// @dev Event order (indexer contract): TokensUnfrozen (if any), Transfer, ForcedTransfer.
     function forcedTransfer(address from, address to, uint256 amount, bytes32 reasonCode) external onlyTransferAgent {
+        if (from == address(0)) revert ZeroAddress();
+        if (amount == 0) revert ZeroAmount();
         if (from == to) revert SameWallet();
         if (!identityRegistry.isVerified(to)) revert NotVerified(to);
         uint256 balance = balanceOf(from);
@@ -153,10 +160,15 @@ contract TreasuryToken is ERC20, Pausable, ITreasuryToken {
         emit ForcedTransfer(from, to, amount, reasonCode, msg.sender);
     }
 
+    /// @notice Moves the whole balance of `lostWallet`, its partially frozen amount and its address-frozen flag
+    /// to `newWallet` (which must be verified). A `newWallet` that is already address-frozen is ALLOWED and
+    /// stays frozen: recovery carries the frozen flag, it never clears one. Reverts when `lostWallet` is the
+    /// zero address or holds nothing.
     /// @dev Event order (indexer contract): TokensUnfrozen (if any), Transfer, RecoverySuccess,
     /// TokensFrozen on newWallet (if any), AddressFrozen on newWallet (if lostWallet was frozen).
     /// lostWallet's own address-frozen flag is left untouched.
     function recoveryAddress(address lostWallet, address newWallet, bytes32 reasonCode) external onlyTransferAgent {
+        if (lostWallet == address(0)) revert ZeroAddress();
         if (lostWallet == newWallet) revert SameWallet();
         if (!identityRegistry.isVerified(newWallet)) revert NotVerified(newWallet);
         uint256 balance = balanceOf(lostWallet);

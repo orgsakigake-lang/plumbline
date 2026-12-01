@@ -68,6 +68,10 @@ contract AtomicDvPSettlement is IAtomicDvPSettlement, EIP712, ReentrancyGuard, P
 
     // ---- settlement
 
+    /// @notice Settles a doubly-signed ticket. The settlement id is derived from (chainId, this contract, nonce,
+    /// seller, buyer) only, not from the amounts or deadline: a re-quote between the same parties MUST use a
+    /// fresh nonce, otherwise the old and new tickets share one id, only the first to arrive can settle, and a
+    /// `cancel` of either kills both.
     function settle(Trade calldata t, bytes calldata sellerSig, bytes calldata buyerSig)
         external
         nonReentrant
@@ -139,6 +143,11 @@ contract AtomicDvPSettlement is IAtomicDvPSettlement, EIP712, ReentrancyGuard, P
     // Triage SL-07
     // slither-disable-start reentrancy-events
     /// @notice Removes donated balances. The contract never holds funds in normal operation.
+    /// On Arc, native USDC (18 decimals, `asset == address(0)`) and the USDC ERC-20 interface (6 decimals,
+    /// `asset == usdc`) are two views of the SAME underlying balance: sweeping one also empties the other.
+    /// The ERC-20 sweep moves whole 10^-6 units only and can leave sub-10^12-wei dust that only the native
+    /// sweep removes. `Swept.amount` is in the units of the swept interface (wei for native, 6-decimal base
+    /// units for the ERC-20).
     function sweep(address asset, address to) external onlyIssuerAdmin {
         if (to == address(0)) revert ZeroRecipient();
         uint256 amount = 0;

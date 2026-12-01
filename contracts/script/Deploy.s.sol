@@ -29,7 +29,8 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 ///     deployment record: forge writes it before any transaction is confirmed.
 ///  2. After the broadcast has fully confirmed, run
 ///     `forge script script/Deploy.s.sol --sig "verify()" --rpc-url ...` (no broadcast). It checks the live
-///     chain (code at all nine addresses, deployer holds no role, admin wiring, bound compliance) and only
+///     chain (code at all nine addresses, a non-zero recorded deployer holding no role, contract-to-contract
+///     wiring, the settlement's USDC against the recorded one, admin wiring, bound compliance) and only
 ///     then writes `deployments/<chainId>.json`, the file indexers start from.
 /// After a partial or failed broadcast: do not run `verify()`. Delete the pending file, check the broadcast
 /// receipts (`forge script ... --resume` retries unsent transactions), or redeploy from a fresh nonce;
@@ -56,6 +57,9 @@ contract Deploy is Script {
     error ComplianceNotBound();
     error WrongModules();
     error SettlementWrongToken();
+    error SettlementWrongUsdc(address actual, address recorded);
+    error WrongWiring(address target);
+    error ZeroDeployer();
 
     struct Params {
         uint256 expectedChainId;
@@ -83,6 +87,7 @@ contract Deploy is Script {
         MaxHoldersModule maxHoldersModule;
         MaxBalanceModule maxBalanceModule;
         AtomicDvPSettlement settlement;
+        address usdc;
         uint256 deploymentBlock;
     }
 
@@ -132,6 +137,7 @@ contract Deploy is Script {
         d.maxHoldersModule = MaxHoldersModule(vm.parseJsonAddress(pending, ".maxHoldersModule"));
         d.maxBalanceModule = MaxBalanceModule(vm.parseJsonAddress(pending, ".maxBalanceModule"));
         d.settlement = AtomicDvPSettlement(vm.parseJsonAddress(pending, ".settlement"));
+        d.usdc = vm.parseJsonAddress(pending, ".usdc");
         d.deploymentBlock = vm.parseJsonUint(pending, ".deploymentBlock");
         verifyDeployed(d, vm.parseJsonAddress(pending, ".deployer"));
         _write(d, ".json", address(0));
@@ -139,6 +145,7 @@ contract Deploy is Script {
 
     /// @notice Checks the live chain state of a deployment; reverts with a custom error on any mismatch.
     function verifyDeployed(Deployed memory d, address deployer) public view {
+        if (deployer == address(0)) revert ZeroDeployer();
         address[9] memory all = [
             d.timelock,
             address(d.roles),
@@ -153,6 +160,19 @@ contract Deploy is Script {
         for (uint256 i = 0; i < all.length; i++) {
             if (all[i].code.length == 0) revert NoCode(all[i]);
         }
+
+        // wiring: every contract points at the recorded siblings and the recorded USDC
+        if (
+            address(d.token.identityRegistry()) != address(d.identityRegistry)
+                || address(d.token.compliance()) != address(d.compliance)
+                || address(d.token.roles()) != address(d.roles)
+        ) revert WrongWiring(address(d.token));
+        if (address(d.identityRegistry.roles()) != address(d.roles)) revert WrongWiring(address(d.identityRegistry));
+        if (address(d.settlement.roles()) != address(d.roles)) revert WrongWiring(address(d.settlement));
+        if ((block.chainid == ARC_MAINNET || block.chainid == ARC_TESTNET) && d.usdc != ARC_USDC) {
+            revert WrongUsdc(d.usdc);
+        }
+        if (address(d.settlement.usdc()) != d.usdc) revert SettlementWrongUsdc(address(d.settlement.usdc()), d.usdc);
 
         TimelockController tl = TimelockController(payable(d.timelock));
         bytes32[4] memory tlRoles =
@@ -220,6 +240,7 @@ contract Deploy is Script {
         d.compliance.bindToken(address(d.token), mods);
 
         d.settlement = new AtomicDvPSettlement(r, ITreasuryToken(address(d.token)), IERC20(p.usdc));
+        d.usdc = p.usdc;
         // lower bound: the block the script observed; indexers may start here safely
         d.deploymentBlock = block.number;
     }
@@ -265,6 +286,7 @@ contract Deploy is Script {
         vm.serializeAddress(k, "maxHoldersModule", address(d.maxHoldersModule));
         vm.serializeAddress(k, "maxBalanceModule", address(d.maxBalanceModule));
         vm.serializeAddress(k, "settlement", address(d.settlement));
+        vm.serializeAddress(k, "usdc", d.usdc);
         if (deployer != address(0)) vm.serializeAddress(k, "deployer", deployer);
         string memory json = vm.serializeUint(k, "deploymentBlock", d.deploymentBlock);
         vm.writeJson(json, _path(suffix));

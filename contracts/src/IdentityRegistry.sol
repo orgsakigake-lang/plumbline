@@ -7,19 +7,17 @@ import {Roles} from "./Roles.sol";
 
 /// @notice Per-wallet eligibility claims, written by the compliance officer and read by the token.
 contract IdentityRegistry is IIdentityRegistry {
-    // Triage SL-09
-    // slither-disable-next-line naming-convention
-    IRoleRegistry public immutable ROLES;
+    IRoleRegistry public immutable roles;
 
     mapping(address wallet => Identity) private _identities;
     mapping(address wallet => bool) private _registered;
 
-    constructor(IRoleRegistry roles) {
-        ROLES = roles;
+    constructor(IRoleRegistry roles_) {
+        roles = roles_;
     }
 
     modifier onlyComplianceOfficer() {
-        if (!ROLES.hasRole(Roles.COMPLIANCE_OFFICER_ROLE, msg.sender)) revert NotComplianceOfficer();
+        if (!roles.hasRole(Roles.COMPLIANCE_OFFICER_ROLE, msg.sender)) revert NotComplianceOfficer();
         _;
     }
 

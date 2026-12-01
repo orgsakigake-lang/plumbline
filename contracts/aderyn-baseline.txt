@@ -1,3 +1,4 @@
+TODO(regenerate): STALE line numbers. src/ changed in the final-review fix wave (A1-A6) and no aderyn binary was available locally; regenerate with `aderyn . -o report.md && ./aderyn-summary.sh report.md > aderyn-baseline.txt` before relying on this file. The CI aderyn diff fails until then.
 ## H-1: Arbitrary `from` Passed to `transferFrom`
 1 Found Instances
 - Found in src/TreasuryToken.sol [Line: 77]

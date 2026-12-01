@@ -68,7 +68,9 @@ abstract contract BaseTest is Test {
 
     function _register(address wallet) internal {
         vm.prank(officer);
-        ids.registerIdentity(wallet, IIdentityRegistry.Identity({kycVerified: true, accreditedInvestor: true, country: 840}));
+        ids.registerIdentity(
+            wallet, IIdentityRegistry.Identity({kycVerified: true, accreditedInvestor: true, country: 840})
+        );
     }
 
     function _mint(address to, uint256 amount) internal {

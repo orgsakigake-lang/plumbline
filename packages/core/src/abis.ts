@@ -879,6 +879,16 @@ export const treasuryTokenAbi = [
     "type": "error",
     "name": "UnfreezeExceedsFrozen",
     "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "ZeroAddress",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "ZeroAmount",
+    "inputs": []
   }
 ] as const;
 
@@ -1540,25 +1550,12 @@ export const identityRegistryAbi = [
     "type": "constructor",
     "inputs": [
       {
-        "name": "roles",
+        "name": "roles_",
         "type": "address",
         "internalType": "contract IRoleRegistry"
       }
     ],
     "stateMutability": "nonpayable"
-  },
-  {
-    "type": "function",
-    "name": "ROLES",
-    "inputs": [],
-    "outputs": [
-      {
-        "name": "",
-        "type": "address",
-        "internalType": "contract IRoleRegistry"
-      }
-    ],
-    "stateMutability": "view"
   },
   {
     "type": "function",
@@ -1700,6 +1697,19 @@ export const identityRegistryAbi = [
     ],
     "outputs": [],
     "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "roles",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "contract IRoleRegistry"
+      }
+    ],
+    "stateMutability": "view"
   },
   {
     "type": "function",

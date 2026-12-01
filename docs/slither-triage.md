@@ -2,7 +2,7 @@
 
 This is an unaudited reference implementation; static analysis is not an audit.
 
-Tools run from `contracts/`: `slither .` with its default fail-on (any finding, including Low and Informational, fails; config `slither.config.json`, paths `lib/` and `test/` filtered, no detector exclusions) and Aderyn (below). Every Slither finding is either fixed in the source (SL-04, SL-10) or suppressed inline at the site with a `slither-disable` comment that names the detector and points back to the ID here. Slither reports 0 results after that.
+Tools run from `contracts/`: `slither .` with its default fail-on (any finding, including Low and Informational, fails; config `slither.config.json`, paths `lib/` and `test/` filtered, no detector exclusions) and Aderyn (below). Every Slither finding is either fixed in the source (SL-04, SL-09, SL-10) or suppressed inline at the site with a `slither-disable` comment that names the detector and points back to the ID here. Slither reports 0 results after that.
 
 ## Slither
 
@@ -16,7 +16,7 @@ Tools run from `contracts/`: `slither .` with its default fail-on (any finding, 
 | SL-06 | slither | timestamp (Low) | `AtomicDvPSettlement.settle` | Suppressed (intended) | `block.timestamp > t.deadline` is a validity window on a signed ticket, never used for ordering (ADR-002). A few seconds of block-time skew only moves the cutoff. |
 | SL-07 | slither | reentrancy-events (Low) | `AtomicDvPSettlement.sweep` | Suppressed (intended) | `Swept` is emitted after the transfer. `sweep` is `onlyIssuerAdmin`, the assets are the ETH balance, the immutable `usdc` or the immutable `token`, and the contract holds no funds in normal operation. Event order is not security relevant here. |
 | SL-08 | slither | costly-loop (Info) | `ModularCompliance.removeModule` | Suppressed (intended) | `pop()` runs once, followed by `break`; the loop is bounded by `MAX_MODULES = 8`. |
-| SL-09 | slither | naming-convention (Info) | `IdentityRegistry.ROLES` | Suppressed (deliberate) | The public immutable is named in upper case. Renaming changes the public getter and ABI, which is a behavioural/interface change outside this task. Recommendation: rename to `roles` in a later, deliberate interface change. |
+| SL-09 | slither | naming-convention (Info) | `IdentityRegistry.ROLES` | Fixed | The public immutable was renamed to `roles` (lower-case getter, consistent with the other contracts) before any deployment; the inline suppression was removed. |
 | SL-10 | slither | shadowing-local (Low) | `IModularCompliance.bindToken` parameter `token` | Fixed | Interface parameter renamed to `token_` (the implementation already used it). ABI selector is unchanged. |
 
 ## Aderyn

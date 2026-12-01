@@ -99,7 +99,7 @@ Principle: **stopping is fast and single-role; starting, loosening and granting 
 
 - Seller and buyer each sign the same EIP-712 `Trade{seller,buyer,tokenAmount,usdcAmount,nonce,deadline}`. ERC-1271 signatures are accepted so either side can be a Safe.
 - `settle(trade, sellerSig, buyerSig)` is callable only by `TRANSFER_AGENT_ROLE`. In one transaction it pulls tTBILL seller→buyer and USDC buyer→seller via `transferFrom`, then asserts exact balance deltas and that the contract's own tTBILL and USDC balances did not change.
-- `settlementId = keccak256(abi.encode(block.chainid, address(this), nonce, seller, buyer))`. States: `NONE → SETTLED` or `NONE → CANCELLED`. Either party can `cancel` before settlement. A used id can never be reused.
+- `settlementId = keccak256(abi.encode(block.chainid, address(this), nonce, seller, buyer))`. States: `NONE → SETTLED` or `NONE → CANCELLED`. Either party can `cancel` before settlement. A used id can never be reused. The id does not cover the amounts or the deadline, so a re-quote between the same parties must use a fresh nonce: two tickets sharing (nonce, seller, buyer) share one id, only one can settle, and a `cancel` kills both.
 - The USDC amount is stated in the ticket. There is no on-chain price, no division, no rounding.
 - `deadline` is a `block.timestamp` bound. This is a validity window, not ordering; ordering everywhere is `(block_number, tx_index, log_index)`.
 

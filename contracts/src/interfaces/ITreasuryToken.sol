@@ -36,6 +36,8 @@ interface ITreasuryToken is IERC20, IERC20Metadata {
     error UnfreezeExceedsFrozen();
     error NothingToRecover();
     error SameWallet();
+    error ZeroAddress();
+    error ZeroAmount();
 
     function mint(address to, uint256 amount) external; // ISSUER_ADMIN; to must be verified; not when paused
     function burn(address from, uint256 amount) external; // ISSUER_ADMIN; free balance only
@@ -47,9 +49,11 @@ interface ITreasuryToken is IERC20, IERC20Metadata {
     function freezePartialTokens(address wallet, uint256 amount) external; // COMPLIANCE_OFFICER
     function unfreezePartialTokens(address wallet, uint256 amount) external; // COMPLIANCE_OFFICER
 
-    /// to must be verified. Ignores sender freeze and modules; unfreezes any shortfall first.
+    /// to must be verified. Ignores sender freeze and modules; unfreezes any shortfall first. Reverts on
+    /// from == address(0) or amount == 0. A recipient that is address-frozen is allowed (see the implementation).
     function forcedTransfer(address from, address to, uint256 amount, bytes32 reasonCode) external; // TRANSFER_AGENT
     /// Moves the full balance, the frozen amount and the address-frozen flag to newWallet (must be verified).
+    /// Reverts on lostWallet == address(0). A newWallet that is already address-frozen is allowed.
     function recoveryAddress(address lostWallet, address newWallet, bytes32 reasonCode) external; // TRANSFER_AGENT
 
     function isFrozen(address wallet) external view returns (bool);

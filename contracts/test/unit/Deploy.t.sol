@@ -6,6 +6,15 @@ import {TimelockController} from "@openzeppelin/contracts/governance/TimelockCon
 import {Deploy} from "../../script/Deploy.s.sol";
 import {Roles} from "../../src/Roles.sol";
 import {AtomicDvPSettlement} from "../../src/AtomicDvPSettlement.sol";
+import {IdentityRegistry} from "../../src/IdentityRegistry.sol";
+import {ModularCompliance} from "../../src/ModularCompliance.sol";
+import {RoleRegistry} from "../../src/RoleRegistry.sol";
+import {TreasuryToken} from "../../src/TreasuryToken.sol";
+import {IRoleRegistry} from "../../src/interfaces/IRoleRegistry.sol";
+import {IIdentityRegistry} from "../../src/interfaces/IIdentityRegistry.sol";
+import {ITreasuryToken} from "../../src/interfaces/ITreasuryToken.sol";
+import {IModularCompliance} from "../../src/interfaces/IModularCompliance.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
 contract DeployTest is Test {
     address internal constant ARC_USDC = 0x3600000000000000000000000000000000000000;
@@ -216,6 +225,7 @@ contract DeployTest is Test {
         assertEq(vm.parseJsonAddress(json, ".token"), address(d.token));
         assertEq(vm.parseJsonAddress(json, ".timelock"), d.timelock);
         assertEq(vm.parseJsonUint(json, ".deploymentBlock"), d.deploymentBlock);
+        assertEq(vm.parseJsonAddress(json, ".usdc"), makeAddr("usdc"));
         _cleanup();
     }
 
@@ -238,5 +248,79 @@ contract DeployTest is Test {
         Deploy.Deployed memory d = script.deploy(_params(block.chainid, "tTBILL", 1 days, makeAddr("usdc")));
         vm.expectRevert(abi.encodeWithSelector(Deploy.DeployerHasRole.selector, issuerAdmin, address(d.roles)));
         script.verifyDeployed(d, issuerAdmin);
+    }
+
+    function test_verify_revertsWhenRecordedDeployerIsZero() public {
+        Deploy.Deployed memory d = script.deploy(_params(block.chainid, "tTBILL", 1 days, makeAddr("usdc")));
+        vm.expectRevert(Deploy.ZeroDeployer.selector);
+        script.verifyDeployed(d, address(0));
+    }
+
+    function test_verify_revertsWhenSettlementUsdcDiffersFromRecord() public {
+        Deploy.Deployed memory d = script.deploy(_params(block.chainid, "tTBILL", 1 days, makeAddr("usdc")));
+        d.usdc = makeAddr("otherUsdc");
+        vm.expectRevert(
+            abi.encodeWithSelector(Deploy.SettlementWrongUsdc.selector, makeAddr("usdc"), makeAddr("otherUsdc"))
+        );
+        script.verifyDeployed(d, address(script));
+    }
+
+    function test_verify_arcRevertsWhenRecordedUsdcIsNotArcUsdc() public {
+        vm.chainId(5042002);
+        vm.fee(20 gwei);
+        Deploy.Deployed memory d = script.deploy(_params(5042002, "tTBILL", 1 hours, ARC_USDC));
+        d.usdc = makeAddr("usdc");
+        vm.expectRevert(abi.encodeWithSelector(Deploy.WrongUsdc.selector, makeAddr("usdc")));
+        script.verifyDeployed(d, address(script));
+    }
+
+    function test_verify_revertsWhenTokenWiredToAnotherIdentityRegistry() public {
+        Deploy.Deployed memory d = script.deploy(_params(block.chainid, "tTBILL", 1 days, makeAddr("usdc")));
+        Deploy.Deployed memory other = script.deploy(_params(block.chainid, "tTBILL", 1 days, makeAddr("usdc")));
+        d.identityRegistry = IdentityRegistry(address(other.identityRegistry));
+        vm.expectRevert(abi.encodeWithSelector(Deploy.WrongWiring.selector, address(d.token)));
+        script.verifyDeployed(d, address(script));
+    }
+
+    function test_verify_revertsWhenTokenWiredToAnotherCompliance() public {
+        Deploy.Deployed memory d = script.deploy(_params(block.chainid, "tTBILL", 1 days, makeAddr("usdc")));
+        Deploy.Deployed memory other = script.deploy(_params(block.chainid, "tTBILL", 1 days, makeAddr("usdc")));
+        d.compliance = ModularCompliance(address(other.compliance));
+        vm.expectRevert(abi.encodeWithSelector(Deploy.WrongWiring.selector, address(d.token)));
+        script.verifyDeployed(d, address(script));
+    }
+
+    function test_verify_revertsWhenTokenWiredToAnotherRoleRegistry() public {
+        Deploy.Deployed memory d = script.deploy(_params(block.chainid, "tTBILL", 1 days, makeAddr("usdc")));
+        Deploy.Deployed memory other = script.deploy(_params(block.chainid, "tTBILL", 1 days, makeAddr("usdc")));
+        d.roles = RoleRegistry(address(other.roles));
+        vm.expectRevert(abi.encodeWithSelector(Deploy.WrongWiring.selector, address(d.token)));
+        script.verifyDeployed(d, address(script));
+    }
+
+    function test_verify_revertsWhenSettlementWiredToAnotherRoleRegistry() public {
+        Deploy.Deployed memory d = script.deploy(_params(block.chainid, "tTBILL", 1 days, makeAddr("usdc")));
+        Deploy.Deployed memory other = script.deploy(_params(block.chainid, "tTBILL", 1 days, makeAddr("usdc")));
+        d.settlement = new AtomicDvPSettlement(
+            IRoleRegistry(address(other.roles)), ITreasuryToken(address(d.token)), IERC20(makeAddr("usdc"))
+        );
+        vm.expectRevert(abi.encodeWithSelector(Deploy.WrongWiring.selector, address(d.settlement)));
+        script.verifyDeployed(d, address(script));
+    }
+
+    function test_verify_revertsWhenIdentityRegistryWiredToAnotherRoleRegistry() public {
+        Deploy.Deployed memory d = script.deploy(_params(block.chainid, "tTBILL", 1 days, makeAddr("usdc")));
+        Deploy.Deployed memory other = script.deploy(_params(block.chainid, "tTBILL", 1 days, makeAddr("usdc")));
+        // a token wired to the swapped registry, so only the registry's own role wiring is wrong
+        d.identityRegistry = new IdentityRegistry(IRoleRegistry(address(other.roles)));
+        d.token = new TreasuryToken(
+            "x",
+            "x",
+            IRoleRegistry(address(d.roles)),
+            IIdentityRegistry(address(d.identityRegistry)),
+            IModularCompliance(address(d.compliance))
+        );
+        vm.expectRevert(abi.encodeWithSelector(Deploy.WrongWiring.selector, address(d.identityRegistry)));
+        script.verifyDeployed(d, address(script));
     }
 }
