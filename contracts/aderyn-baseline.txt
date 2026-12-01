@@ -1,11 +1,10 @@
-TODO(regenerate): STALE line numbers. src/ changed in the final-review fix wave (A1-A6) and no aderyn binary was available locally; regenerate with `aderyn . -o report.md && ./aderyn-summary.sh report.md > aderyn-baseline.txt` before relying on this file. The CI aderyn diff fails until then.
 ## H-1: Arbitrary `from` Passed to `transferFrom`
 1 Found Instances
 - Found in src/TreasuryToken.sol [Line: 77]
 ## H-2: Reentrancy: State change after external call
 5 Found Instances
-- Found in src/TreasuryToken.sol [Line: 143]
-- Found in src/TreasuryToken.sol [Line: 161]
+- Found in src/TreasuryToken.sol [Line: 150]
+- Found in src/TreasuryToken.sol [Line: 173]
 - Found in src/modules/JurisdictionModule.sol [Line: 24]
 - Found in src/modules/MaxBalanceModule.sol [Line: 22]
 - Found in src/modules/MaxHoldersModule.sol [Line: 22]
@@ -27,5 +26,5 @@ TODO(regenerate): STALE line numbers. src/ changed in the final-review fix wave 
 - Found in src/RoleRegistry.sol [Line: 23]
 ## L-5: Unsafe ERC20 Operation
 2 Found Instances
-- Found in src/AtomicDvPSettlement.sol [Line: 153]
+- Found in src/AtomicDvPSettlement.sol [Line: 162]
 - Found in src/TreasuryToken.sol [Line: 72]
