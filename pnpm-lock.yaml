@@ -49,6 +49,15 @@ importers:
         specifier: ^8.23.1
         version: 8.23.1
 
+  packages/runner:
+    dependencies:
+      '@arc-dvp/core':
+        specifier: workspace:*
+        version: link:../core
+      viem:
+        specifier: ^2.21.0
+        version: 2.58.8(typescript@5.9.3)
+
 packages:
 
   '@adraffy/ens-normalize@1.11.1':
