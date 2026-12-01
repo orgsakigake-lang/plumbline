@@ -5,10 +5,11 @@
   "packageManager": "pnpm@11.8.0",
   "scripts": {
     "lint": "eslint .",
-    "typecheck": "pnpm -r typecheck",
+    "typecheck": "pnpm -r typecheck && tsc -p scripts/tsconfig.json",
     "test": "pnpm -r test",
     "abis": "pnpm -F @arc-dvp/core abis",
-    "runner": "node packages/runner/bin/runner.mjs"
+    "runner": "node packages/runner/bin/runner.mjs",
+    "probe": "tsx scripts/arc-probe.ts"
   },
   "devDependencies": {
     "@eslint/js": "^9.0.0",
@@ -16,6 +17,9 @@
     "typescript": "^5.6.0",
     "typescript-eslint": "^8.0.0",
     "vitest": "^3.0.0",
-    "@types/node": "^22.0.0"
+    "@types/node": "^22.0.0",
+    "@arc-dvp/core": "workspace:*",
+    "tsx": "^4.20.0",
+    "viem": "^2.21.0"
   }
 }

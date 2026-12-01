@@ -71,6 +71,12 @@ If the ledger changes between steps 1 and 3 (for example, another adjustment is 
 
 CLI exit codes: `0` ok (gate `OPEN`), `1` usage, refusal or unexpected error, `2` `BREAK` (gate `CLOSED`), `3` `ERROR` (including a failed sync), `4` another run holds the chain lock. The scheduled workflow `.github/workflows/sync-reconcile.yml` runs `pnpm runner run` hourly against the configured chain and the Neon database.
 
+## Arc Testnet
+
+**No testnet deployment exists yet.** The contracts have not been deployed to Arc Testnet (chain id 5042002), and the hourly workflow has no repository variables set. Deployed addresses and the first `MATCH` snapshot's block: *to be filled in after the author runs the checklist.*
+
+What does exist: a read-only probe of the live testnet (`pnpm probe`, `scripts/arc-probe.ts`) whose receipts are replayed in `packages/runner/test/arc-fixtures.test.ts`, and the step-by-step, author-run procedure in [`docs/TESTNET_CHECKLIST.md`](docs/TESTNET_CHECKLIST.md) (wallets in a Foundry keystore, deploy, explorer verification, a live DvP on two signatures, the workflow, `simulate-break` / `resolve-break`, and the one-transaction signing probe `pnpm probe -- --sign`).
+
 ## Residual risks / what a real deployment would still need
 
 - **Audit.** None of this has been audited. It is an unaudited reference implementation.
