@@ -127,6 +127,34 @@ describe('sealed entries', () => {
     });
     expect(await count('journal_postings')).toBe('3');
   });
+
+  it('an entry inserted inside a SAVEPOINT is treated as sealed (savepoints unsupported: fails closed)', async () => {
+    await expect(
+      t.db.tx(async (c) => {
+        await c.query('SAVEPOINT sp');
+        const e = await chainEntry(c, { block: 101n });
+        await posting(c, e, a.alice, a.TTBILL, 'DEBIT', '1');
+      }),
+    ).rejects.toThrow(/^ledger: entry \d+ is sealed: postings must be inserted in the transaction that created it$/);
+    expect(await count('journal_entries')).toBe('0');
+  });
+
+  it("posting whose account is on another chain than its entry is rejected", async () => {
+    const other = (await t.db.query<{ account_id: string }>(
+      `INSERT INTO ledger_accounts (chain_id, asset_id, class, wallet, opened_at_block)
+       VALUES ($1, 1, 'HOLDER_AVAILABLE', $2, 0) RETURNING account_id`,
+      [CHAIN + 1n, wallet(0xa11ce)],
+    )).rows[0]!.account_id;
+    await expect(
+      t.db.tx(async (c) => {
+        const e = await chainEntry(c, { block: 101n });
+        await posting(c, e, a.alice, a.TTBILL, 'DEBIT', '1');
+        await posting(c, e, other, a.TTBILL, 'CREDIT', '1');
+      }),
+    ).rejects.toThrow(
+      new RegExp(`^ledger: posting account chain mismatch: entry \\d+ is on chain ${CHAIN}, account ${other} on chain ${CHAIN + 1n}$`),
+    );
+  });
 });
 
 describe('row constraints', () => {

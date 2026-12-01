@@ -59,11 +59,46 @@ describe('settlement_gate', () => {
   });
 
   it('BREAK, BREAK, resolution on the first only, then MATCH → CLOSED', async () => {
+    // Resolving the first once the second exists is rejected (see below), so the first is
+    // resolved while it is still the latest BREAK.
     const first = await snapshot(t.db, 'BREAK');
-    await snapshot(t.db, 'BREAK');
     await resolve(t.db, first);
+    await snapshot(t.db, 'BREAK');
     await snapshot(t.db, 'MATCH');
     expect((await gate()).state).toBe('CLOSED');
+  });
+
+  it('BREAK, MATCH, then a resolution on the MATCH is rejected and the gate stays CLOSED', async () => {
+    await snapshot(t.db, 'BREAK');
+    const m = await snapshot(t.db, 'MATCH');
+    await expect(resolve(t.db, m)).rejects.toThrow(
+      `ledger: resolution must reference a BREAK snapshot: snapshot ${m} is MATCH`,
+    );
+    expect((await gate()).state).toBe('CLOSED');
+  });
+
+  it('a resolution on an ERROR snapshot is rejected', async () => {
+    await snapshot(t.db, 'BREAK');
+    const e = await snapshot(t.db, 'ERROR');
+    await expect(resolve(t.db, e)).rejects.toThrow(
+      `ledger: resolution must reference a BREAK snapshot: snapshot ${e} is ERROR`,
+    );
+  });
+
+  it('resolving an older BREAK while a newer BREAK exists is rejected', async () => {
+    const first = await snapshot(t.db, 'BREAK');
+    const second = await snapshot(t.db, 'BREAK');
+    await snapshot(t.db, 'MATCH');
+    await expect(resolve(t.db, first)).rejects.toThrow(
+      `ledger: resolution must reference the latest BREAK: snapshot ${first} is not the latest BREAK for chain ${CHAIN} (latest is ${second})`,
+    );
+    expect((await gate()).state).toBe('CLOSED');
+  });
+
+  it('the latest BREAK of another chain does not count as newer', async () => {
+    const mine = await snapshot(t.db, 'BREAK');
+    await snapshot(t.db, 'BREAK', 31337n);
+    await resolve(t.db, mine);
   });
 
   it('is per chain: snapshots and resolutions of one chain do not affect another', async () => {
