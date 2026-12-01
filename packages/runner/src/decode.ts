@@ -6,7 +6,7 @@ import {
   type Config,
 } from '@arc-dvp/core';
 import { decodeEventLog, erc20Abi, getAddress, toEventSelector, type Abi, type AbiEvent, type Address, type Log } from 'viem';
-import { PendingLogError, UnknownEventError, type ChainEventRow } from './types.js';
+import { PendingLogError, RemovedLogError, UnknownEventError, type ChainEventRow } from './types.js';
 
 const TRANSFER_TOPIC = toEventSelector('Transfer(address,address,uint256)');
 
@@ -39,12 +39,14 @@ function convert(type: string, v: unknown): string | boolean {
  * Decodes the logs emitted by the configured contracts. Logs from other emitters are dropped; from USDC and
  * the native-transfer emitter only `Transfer` logs are kept. A tracked contract's log that does not decode
  * against its ABI throws (an event the ledger does not understand must stop the indexer, never vanish).
+ * Any log flagged `removed: true`, from any emitter, throws RemovedLogError.
  */
 export function decodeLogs(logs: Log[], cfg: Config): ChainEventRow[] {
   const bySource = sources(cfg);
   const rows: ChainEventRow[] = [];
   for (const log of logs) {
     const { blockNumber, blockHash, transactionHash, transactionIndex, logIndex } = log;
+    if (log.removed) throw new RemovedLogError(`log ${String(transactionHash)}:${String(logIndex)} was removed by a reorg`);
     if (blockNumber === null || blockHash === null || transactionHash === null || transactionIndex === null || logIndex === null) {
       throw new PendingLogError(`log ${String(transactionHash)}:${String(logIndex)} is pending`);
     }

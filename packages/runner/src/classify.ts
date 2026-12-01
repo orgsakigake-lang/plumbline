@@ -111,6 +111,16 @@ export function classifyTransaction(events: ChainEventRow[], cfg: Config): Class
     claims.set(t.ev.logIndex, { kind: ev.eventName === 'ForcedTransfer' ? 'FORCED_TRANSFER' : 'RECOVERY', reasonCode: hex(ev, 'reasonCode') });
   }
 
+  // 1b. A settlement id is terminal on-chain (SETTLED or CANCELLED once): two settlement events with the
+  //     same id in one transaction cannot be legitimate.
+  const seenIds = new Set<string>();
+  for (const { ev, src } of tagged) {
+    if (src !== 'settlement' || (ev.eventName !== 'SettlementExecuted' && ev.eventName !== 'SettlementCancelled')) continue;
+    const id = hex(ev, 'settlementId').toLowerCase();
+    if (seenIds.has(id)) throw new ClassificationError(`settlementId ${id} appears more than once in ${ev.txHash}`);
+    seenIds.add(id);
+  }
+
   // 2. Settlements: each SettlementExecuted claims the nearest preceding unclaimed token and USDC Transfers
   //    with exactly its parties and amounts.
   const settlements: SettlementRow[] = [];

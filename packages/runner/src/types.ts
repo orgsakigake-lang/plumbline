@@ -72,6 +72,10 @@ export interface ClassifiedTx {
 export class PendingLogError extends Error {
   override name = 'PendingLogError';
 }
+/** A log the node flags as `removed: true` (its block left the canonical chain). Fail closed. */
+export class RemovedLogError extends Error {
+  override name = 'RemovedLogError';
+}
 /** A log from a tracked contract that does not decode against that contract's ABI. Fail closed. */
 export class UnknownEventError extends Error {
   override name = 'UnknownEventError';

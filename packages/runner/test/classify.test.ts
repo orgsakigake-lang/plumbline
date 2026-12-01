@@ -1,10 +1,11 @@
 import { AmountOverflowError, type Config } from '@arc-dvp/core';
-import { pad, type Address } from 'viem';
+import { getAddress, pad, type Address } from 'viem';
 import { describe, expect, it } from 'vitest';
 import {
   ClassificationError,
   classifyTransaction,
   decodeLogs,
+  RemovedLogError,
   type AccountClass,
   type AssetCode,
   type ClassifiedTx,
@@ -349,6 +350,70 @@ describe('annotation matching', () => {
     b.usdc(ALICE, BOB, 5n);
     b.token('ForcedTransfer', { from: ALICE, to: BOB, amount: 5n, reasonCode: REASON, operator: OPERATOR });
     expect(() => run(b)).toThrow(ClassificationError);
+  });
+
+  it('an annotation claiming a mint Transfer throws ClassificationError', () => {
+    const b = new TxBuilder();
+    b.mint(BOB, 5n);
+    b.token('ForcedTransfer', { from: ZERO, to: BOB, amount: 5n, reasonCode: REASON, operator: OPERATOR });
+    expect(() => run(b)).toThrow(/is a mint or burn but is claimed as FORCED_TRANSFER/);
+  });
+
+  it('an annotation claiming a burn Transfer throws ClassificationError', () => {
+    const b = new TxBuilder();
+    b.burn(ALICE, 5n);
+    b.token('RecoverySuccess', { lostWallet: ALICE, newWallet: ZERO, amount: 5n, reasonCode: REASON, operator: OPERATOR });
+    expect(() => run(b)).toThrow(/is a mint or burn but is claimed as RECOVERY/);
+  });
+
+  it('a settlement claiming a mint Transfer throws ClassificationError', () => {
+    const b = new TxBuilder();
+    b.mint(BOB, 100n);
+    b.usdc(BOB, ZERO, 250n);
+    b.settlement('SettlementExecuted', { settlementId: SID1, seller: ZERO, buyer: BOB, tokenAmount: 100n, usdcAmount: 250n, nonce: 1n });
+    expect(() => run(b)).toThrow(/is a mint or burn but is claimed as DVP/);
+  });
+});
+
+describe('removed logs', () => {
+  it('decodeLogs throws RemovedLogError for a removed log from a tracked emitter', () => {
+    const b = new TxBuilder();
+    b.transfer(ALICE, BOB, 1n);
+    expect(() => decodeLogs([{ ...b.logs[0]!, removed: true }], cfg())).toThrow(RemovedLogError);
+  });
+
+  it('decodeLogs throws RemovedLogError for a removed log from any emitter (fail closed)', () => {
+    const b = new TxBuilder();
+    b.raw({ address: getAddress('0x9999999999999999999999999999999999999999'), topics: [pad('0x01', { size: 32 })], data: '0x' });
+    expect(() => decodeLogs([{ ...b.logs[0]!, removed: true }], cfg())).toThrow(RemovedLogError);
+  });
+});
+
+describe('settlement ids', () => {
+  it('two SettlementExecuted with the same settlementId in one tx throw ClassificationError', () => {
+    const b = new TxBuilder();
+    b.settle(SID1, ALICE, BOB, 100n, 250n, 1n, false);
+    b.settle(SID1, ALICE, BOB, 100n, 250n, 1n, false);
+    expect(() => run(b)).toThrow(/settlementId .* appears more than once/);
+  });
+
+  it('a SettlementExecuted and a SettlementCancelled with the same settlementId in one tx throw ClassificationError', () => {
+    const b = new TxBuilder();
+    b.settle(SID1, ALICE, BOB, 100n, 250n, 1n, false);
+    b.settlement('SettlementCancelled', { settlementId: SID1, seller: ALICE, buyer: BOB, nonce: 1n, by: ALICE });
+    expect(() => run(b)).toThrow(/settlementId .* appears more than once/);
+  });
+
+  it('a plain seller->buyer transfer of exactly tokenAmount before a settle classifies as TRANSFER then DVP_DELIVERY', () => {
+    const b = new TxBuilder();
+    b.transfer(ALICE, BOB, 100n); // 0: plain
+    b.settle(SID1, ALICE, BOB, 100n, 250n, 1n, false); // 1: token, 2: usdc, 3: SettlementExecuted
+    const { entries } = run(b);
+    expect(entries.map((e) => [e.entryType, e.anchor.logIndex, e.settlementId])).toEqual([
+      ['TRANSFER', 0, null],
+      ['DVP_DELIVERY', 1, SID1],
+      ['DVP_PAYMENT', 2, SID1],
+    ]);
   });
 });
 
