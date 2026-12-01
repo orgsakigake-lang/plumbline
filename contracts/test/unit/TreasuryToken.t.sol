@@ -74,7 +74,8 @@ contract TreasuryTokenTest is BaseTest {
         token.setAddressFrozen(alice, true);
         vm.prank(alice);
         vm.expectRevert(abi.encodeWithSelector(ITreasuryToken.AddressIsFrozen.selector, alice));
-        assertTrue(token.transfer(bob, 1));
+        // forge-lint: disable-next-line(erc20-unchecked-transfer)
+        token.transfer(bob, 1);
     }
 
     function test_transfer_revertsIfRecipientFrozen() public {
@@ -83,14 +84,16 @@ contract TreasuryTokenTest is BaseTest {
         token.setAddressFrozen(bob, true);
         vm.prank(alice);
         vm.expectRevert(abi.encodeWithSelector(ITreasuryToken.AddressIsFrozen.selector, bob));
-        assertTrue(token.transfer(bob, 1));
+        // forge-lint: disable-next-line(erc20-unchecked-transfer)
+        token.transfer(bob, 1);
     }
 
     function test_transfer_revertsIfRecipientUnverified() public {
         _mint(alice, 100 * ONE);
         vm.prank(alice);
         vm.expectRevert(abi.encodeWithSelector(ITreasuryToken.NotVerified.selector, carol));
-        assertTrue(token.transfer(carol, 1));
+        // forge-lint: disable-next-line(erc20-unchecked-transfer)
+        token.transfer(carol, 1);
     }
 
     function test_transfer_revertsIfSenderUnverified() public {
@@ -99,7 +102,8 @@ contract TreasuryTokenTest is BaseTest {
         ids.removeIdentity(alice);
         vm.prank(alice);
         vm.expectRevert(abi.encodeWithSelector(ITreasuryToken.NotVerified.selector, alice));
-        assertTrue(token.transfer(bob, 1));
+        // forge-lint: disable-next-line(erc20-unchecked-transfer)
+        token.transfer(bob, 1);
     }
 
     function test_transfer_revertsIfPaused() public {
@@ -108,7 +112,8 @@ contract TreasuryTokenTest is BaseTest {
         token.pause();
         vm.prank(alice);
         vm.expectRevert(Pausable.EnforcedPause.selector);
-        assertTrue(token.transfer(bob, 1));
+        // forge-lint: disable-next-line(erc20-unchecked-transfer)
+        token.transfer(bob, 1);
     }
 
     function test_transfer_revertsAboveFreeBalance() public {
@@ -127,7 +132,8 @@ contract TreasuryTokenTest is BaseTest {
         _mint(bob, 1);
         vm.prank(alice);
         vm.expectRevert(abi.encodeWithSelector(ITreasuryToken.ComplianceRejected.selector, bytes32("MAX_BALANCE")));
-        assertTrue(token.transfer(bob, 10_000_000e6));
+        // forge-lint: disable-next-line(erc20-unchecked-transfer)
+        token.transfer(bob, 10_000_000e6);
     }
 
     function test_transferFrom_appliesSameGating() public {
@@ -143,12 +149,14 @@ contract TreasuryTokenTest is BaseTest {
         token.setAddressFrozen(bob, true);
         vm.prank(carol);
         vm.expectRevert(abi.encodeWithSelector(ITreasuryToken.AddressIsFrozen.selector, bob));
+        // forge-lint: disable-next-line(erc20-unchecked-transfer)
         token.transferFrom(alice, bob, 1);
 
         vm.prank(officer);
         token.pause();
         vm.prank(carol);
         vm.expectRevert(Pausable.EnforcedPause.selector);
+        // forge-lint: disable-next-line(erc20-unchecked-transfer)
         token.transferFrom(alice, bob, 1);
     }
 
