@@ -141,12 +141,14 @@ export type ResolutionTypedData = TypedDataDefinition<typeof RESOLUTION_TYPES, '
 
 /**
  * The EIP-712 Resolution the ISSUER_ADMIN_ROLE holder signs: domain {name "ArcTreasuryLedger", version "1",
- * chainId}, type Resolution(uint256 snapshotId,string note,bytes32 adjustmentHash). The same object is
- * printed for signing (--print-typed-data) and used to recover the signer.
+ * chainId, verifyingContract: the RoleRegistry that authorises the signer}, type
+ * Resolution(uint256 snapshotId,string note,bytes32 adjustmentHash). Binding the registry means a signature
+ * cannot be replayed against another deployment on the same chain or checked against a swapped registry.
+ * The same object is printed for signing (--print-typed-data) and used to recover the signer.
  */
 export function resolutionTypedData(cfg: Config, args: { snapshotId: bigint; note: string; adjustmentHash: Hex }): ResolutionTypedData {
   return {
-    domain: { name: 'ArcTreasuryLedger', version: '1', chainId: cfg.chainId },
+    domain: { name: 'ArcTreasuryLedger', version: '1', chainId: cfg.chainId, verifyingContract: cfg.roleRegistry },
     types: RESOLUTION_TYPES,
     primaryType: 'Resolution',
     message: { snapshotId: args.snapshotId, note: args.note, adjustmentHash: args.adjustmentHash },
@@ -189,35 +191,72 @@ export function adjustmentHash(postings: PostingDraft[]): Hex {
 
 // ---- resolve-break ------------------------------------------------------------------------------
 
-interface ReversalPosting {
+/** One planned reversing entry: the entry it reverses, that entry's memo, and the flipped postings. */
+export interface PlannedReversal {
+  reverses: bigint;
+  memo: string;
+  postings: PostingDraft[];
+}
+/**
+ * What a resolution of `target` will write. ATTESTATION: a MATCH snapshot already follows the target BREAK,
+ * so the ledger agrees with the chain and nothing is reversed (adjustmentHash = 32 zero bytes). REVERSAL:
+ * no MATCH follows it; every unreversed MANUAL adjustment gets one reversing entry, and the gate stays
+ * CLOSED until the next reconcile returns MATCH (that reconcile is the check on the reversals).
+ */
+export interface ResolutionPlan {
+  target: { snapshotId: bigint; block: bigint };
+  mode: 'ATTESTATION' | 'REVERSAL';
+  reason: string;
+  reversals: PlannedReversal[];
+  adjustmentHash: Hex;
+}
+interface AccountKey {
   accountId: string;
   assetId: number;
-  draft: PostingDraft;
 }
-interface Reversal {
-  reverses: bigint;
-  postings: ReversalPosting[];
-}
-interface ResolutionPlan {
-  reversals: Reversal[];
-  hash: Hex;
+/** The plan plus, per reversal and posting, the ledger account the reversing posting goes to. */
+interface InternalPlan {
+  plan: ResolutionPlan;
+  accounts: AccountKey[][];
 }
 
 const flip = (d: 'DEBIT' | 'CREDIT'): 'DEBIT' | 'CREDIT' => (d === 'DEBIT' ? 'CREDIT' : 'DEBIT');
 
+/** Pure: the plan as human-readable lines (amounts as decimal strings; memos JSON-quoted so they stay on one line). */
+export function formatResolutionPlan(plan: ResolutionPlan): string[] {
+  const lines = [`resolution plan: BREAK snapshot ${dec(plan.target.snapshotId)} at block ${dec(plan.target.block)}`];
+  if (plan.mode === 'ATTESTATION') {
+    lines.push(`mode: attestation only, no journal entry: ${plan.reason}`);
+  } else {
+    lines.push(`mode: ${plan.reversals.length} reversal(s): ${plan.reason}`);
+    plan.reversals.forEach((r, i) => {
+      lines.push(`reversal ${i + 1}: reverses entry ${dec(r.reverses)} (memo ${JSON.stringify(r.memo)})`);
+      for (const p of r.postings) {
+        lines.push(`  asset=${p.account.asset} class=${p.account.class} wallet=${p.account.wallet ?? 'null'} direction=${p.direction} amount=${dec(p.amount)}`);
+      }
+    });
+  }
+  lines.push(`adjustmentHash: ${plan.adjustmentHash}`);
+  return lines;
+}
+
 /**
- * Steps 1-4 of resolve-break, read-only, on the locked connection: the target is the latest BREAK of the
- * chain whatever snapshots follow it; it must not be resolved yet and must be `snapshotId`; every MANUAL ADJUSTMENT that is neither a reversal nor reversed gets one reversing entry
- * (ascending entry_id); the hash covers the reversing postings of all of them, in creation order.
+ * Steps 1-4 of resolve-break, read-only, on the locked connection. The target is the latest BREAK of the
+ * chain whatever snapshots follow it; it must not be resolved yet and must be `snapshotId`. If a MATCH
+ * snapshot follows it, the plan is an attestation only. Otherwise every MANUAL ADJUSTMENT that is neither a
+ * reversal nor reversed gets one reversing entry (ascending entry_id), and the hash covers the reversing
+ * postings of all of them, in creation order.
  */
-async function planResolution(s: Db, cfg: Config, snapshotId: bigint): Promise<ResolutionPlan> {
+async function planResolution(s: Db, cfg: Config, snapshotId: bigint): Promise<InternalPlan> {
   const chain = chainKey(cfg);
-  // The latest BREAK of the chain, whatever follows it, and whether a resolution covers it (a resolution
-  // covers its snapshot and every earlier BREAK).
-  const latest = await s.query<{ snapshot_id: string; resolved: boolean }>(
-    `SELECT b.snapshot_id,
+  // The latest BREAK of the chain, whether a resolution covers it (a resolution covers its snapshot and
+  // every earlier BREAK), and the first MATCH after it, if any.
+  const latest = await s.query<{ snapshot_id: string; block_number: string; resolved: boolean; match_after: string | null }>(
+    `SELECT b.snapshot_id, b.block_number,
             EXISTS (SELECT 1 FROM recon_resolutions r JOIN recon_snapshots rs ON rs.snapshot_id = r.snapshot_id
-                     WHERE rs.chain_id = b.chain_id AND r.snapshot_id >= b.snapshot_id) AS resolved
+                     WHERE rs.chain_id = b.chain_id AND r.snapshot_id >= b.snapshot_id) AS resolved,
+            (SELECT min(m.snapshot_id)::text FROM recon_snapshots m
+              WHERE m.chain_id = b.chain_id AND m.status = 'MATCH' AND m.snapshot_id > b.snapshot_id) AS match_after
        FROM recon_snapshots b
       WHERE b.chain_id = $1 AND b.status = 'BREAK'
       ORDER BY b.snapshot_id DESC LIMIT 1`,
@@ -229,8 +268,21 @@ async function planResolution(s: Db, cfg: Config, snapshotId: bigint): Promise<R
   if (BigInt(l.snapshot_id) !== snapshotId) {
     throw new StaleSnapshotError(`chain ${cfg.chainId}: snapshot ${dec(snapshotId)} is not the latest unresolved BREAK (that is ${l.snapshot_id}); review the current break`);
   }
-  const rows = await s.query<{ entry_id: string; account_id: string; asset_id: number; code: AssetCode; class: AccountClass; wallet: Buffer | null; direction: 'DEBIT' | 'CREDIT'; amount: string }>(
-    `SELECT e.entry_id, jp.account_id, jp.asset_id, a.code, la.class::text AS class, la.wallet, jp.direction::text AS direction, jp.amount::text AS amount
+  const target = { snapshotId, block: BigInt(l.block_number) };
+  if (l.match_after !== null) {
+    return {
+      plan: {
+        target,
+        mode: 'ATTESTATION',
+        reason: `MATCH snapshot ${l.match_after} follows BREAK ${l.snapshot_id}: the ledger already agrees with the chain`,
+        reversals: [],
+        adjustmentHash: ZERO_HASH,
+      },
+      accounts: [],
+    };
+  }
+  const rows = await s.query<{ entry_id: string; memo: string; account_id: string; asset_id: number; code: AssetCode; class: AccountClass; wallet: Buffer | null; direction: 'DEBIT' | 'CREDIT'; amount: string }>(
+    `SELECT e.entry_id, e.memo, jp.account_id, jp.asset_id, a.code, la.class::text AS class, la.wallet, jp.direction::text AS direction, jp.amount::text AS amount
        FROM journal_entries e
        JOIN journal_postings jp ON jp.entry_id = e.entry_id
        JOIN ledger_accounts la ON la.account_id = jp.account_id
@@ -240,55 +292,72 @@ async function planResolution(s: Db, cfg: Config, snapshotId: bigint): Promise<R
       ORDER BY e.entry_id, jp.posting_id`,
     [chain],
   );
-  const reversals: Reversal[] = [];
+  const reversals: PlannedReversal[] = [];
+  const accounts: AccountKey[][] = [];
   for (const r of rows.rows) {
     const id = BigInt(r.entry_id);
     let rev = reversals[reversals.length - 1];
     if (rev === undefined || rev.reverses !== id) {
-      rev = { reverses: id, postings: [] };
+      rev = { reverses: id, memo: r.memo, postings: [] };
       reversals.push(rev);
+      accounts.push([]);
     }
     rev.postings.push({
-      accountId: r.account_id,
-      assetId: r.asset_id,
-      draft: {
-        account: { asset: r.code, class: r.class, wallet: r.wallet === null ? null : getAddress(`0x${r.wallet.toString('hex')}`) },
-        direction: flip(r.direction),
-        amount: BigInt(r.amount),
-      },
+      account: { asset: r.code, class: r.class, wallet: r.wallet === null ? null : getAddress(`0x${r.wallet.toString('hex')}`) },
+      direction: flip(r.direction),
+      amount: BigInt(r.amount),
     });
+    accounts[accounts.length - 1]!.push({ accountId: r.account_id, assetId: r.asset_id });
   }
-  return { reversals, hash: adjustmentHash(reversals.flatMap((r) => r.postings.map((p) => p.draft))) };
+  return {
+    plan: {
+      target,
+      mode: 'REVERSAL',
+      reason: `no MATCH snapshot follows BREAK ${l.snapshot_id}: the gate stays CLOSED until the next reconcile returns MATCH`,
+      reversals,
+      adjustmentHash: adjustmentHash(reversals.flatMap((r) => r.postings)),
+    },
+    accounts,
+  };
 }
 
 /**
- * The typed data the operator must sign to resolve `snapshotId` with `note` (for --print-typed-data). Built by
- * the same planResolution + resolutionTypedData path resolveBreak verifies against. Writes nothing.
+ * The plan and the typed data the operator must sign to resolve `snapshotId` with `note` (for
+ * --print-typed-data). Built by the same planResolution + resolutionTypedData path resolveBreak verifies
+ * against. Writes nothing.
  */
-export async function resolutionToSign(deps: BreakDeps, args: { snapshotId: bigint; note: string }): Promise<ResolutionTypedData> {
+export async function prepareResolution(
+  deps: BreakDeps,
+  args: { snapshotId: bigint; note: string },
+): Promise<{ plan: ResolutionPlan; typedData: ResolutionTypedData }> {
   return underLock(deps, async (s) => {
-    const plan = await planResolution(s, deps.cfg, args.snapshotId);
-    return resolutionTypedData(deps.cfg, { snapshotId: args.snapshotId, note: args.note, adjustmentHash: plan.hash });
+    const { plan } = await planResolution(s, deps.cfg, args.snapshotId);
+    return { plan, typedData: resolutionTypedData(deps.cfg, { snapshotId: args.snapshotId, note: args.note, adjustmentHash: plan.adjustmentHash }) };
   });
 }
 
+/** prepareResolution's typed data alone. */
+export async function resolutionToSign(deps: BreakDeps, args: { snapshotId: bigint; note: string }): Promise<ResolutionTypedData> {
+  return (await prepareResolution(deps, args)).typedData;
+}
+
 /**
- * Resolves the latest unresolved BREAK (a MATCH after it does not matter; the settlement_gate view then
- * opens as soon as the resolution is written): plans the reversal (planResolution), recovers the EIP-712 signer, requires
- * RoleRegistry.hasRole(ISSUER_ADMIN_ROLE, signer) at the latest block, then in ONE transaction writes the
- * reversing entries (effective at the latest checkpoint block) and the recon_resolutions row. Nothing is
- * written if any step fails.
+ * Resolves the latest unresolved BREAK: plans it (planResolution; reported through deps.onPlan before
+ * anything else happens), recovers the EIP-712 signer, requires RoleRegistry.hasRole(ISSUER_ADMIN_ROLE,
+ * signer) at the latest block, then in ONE transaction writes the reversing entries, if any (effective at
+ * the latest checkpoint block), and the recon_resolutions row. Nothing is written if any step fails.
  */
 export async function resolveBreak(
-  deps: ResolveDeps,
+  deps: ResolveDeps & { onPlan?: ((plan: ResolutionPlan) => void) | undefined },
   args: { snapshotId: bigint; note: string; signature: Hex },
 ): Promise<{ resolutionId: bigint; adjustingEntryId: bigint | null; resolvedBy: Address }> {
   const { cfg, client } = deps;
   if (!/^0x[0-9a-fA-F]{130}$/.test(args.signature)) throw new InvalidSignatureError('signature must be 65 bytes of hex (0x + 130 hex digits)');
   const chain = chainKey(cfg);
   return underLock(deps, async (s) => {
-    const plan = await planResolution(s, cfg, args.snapshotId);
-    const td = resolutionTypedData(cfg, { snapshotId: args.snapshotId, note: args.note, adjustmentHash: plan.hash });
+    const { plan, accounts } = await planResolution(s, cfg, args.snapshotId);
+    deps.onPlan?.(plan);
+    const td = resolutionTypedData(cfg, { snapshotId: args.snapshotId, note: args.note, adjustmentHash: plan.adjustmentHash });
     let signer: Address;
     try {
       signer = await recoverTypedDataAddress({ ...td, signature: args.signature });
@@ -315,20 +384,21 @@ export async function resolveBreak(
     const block = await latestCheckpointBlock(s, cfg);
     return s.tx(async (c) => {
       let adjustingEntryId: bigint | null = null;
-      for (const rev of plan.reversals) {
+      for (const [i, rev] of plan.reversals.entries()) {
         const e = await c.query<{ entry_id: string }>(
           `INSERT INTO journal_entries (chain_id, source, entry_type, block_number, reverses_entry_id, memo)
            VALUES ($1, 'MANUAL', 'ADJUSTMENT', $2, $3, $4) RETURNING entry_id`,
           [chain, dec(block), dec(rev.reverses), `resolve-break: reverses entry ${dec(rev.reverses)} (snapshot ${dec(args.snapshotId)})`],
         );
         const entryId = e.rows[0]!.entry_id;
-        for (const p of rev.postings) {
+        for (const [j, p] of rev.postings.entries()) {
+          const acct = accounts[i]![j]!;
           await c.query('INSERT INTO journal_postings (entry_id, account_id, asset_id, direction, amount) VALUES ($1, $2, $3, $4, $5)', [
             entryId,
-            p.accountId,
-            p.assetId,
-            p.draft.direction,
-            dec(p.draft.amount),
+            acct.accountId,
+            acct.assetId,
+            p.direction,
+            dec(p.amount),
           ]);
         }
         adjustingEntryId = BigInt(entryId);
@@ -336,7 +406,7 @@ export async function resolveBreak(
       const r = await c.query<{ resolution_id: string }>(
         `INSERT INTO recon_resolutions (snapshot_id, resolved_by, note, adjusting_entry_id, adjustment_hash, signature)
          VALUES ($1, $2, $3, $4, $5, $6) RETURNING resolution_id`,
-        [dec(args.snapshotId), buf(signer), args.note, adjustingEntryId === null ? null : dec(adjustingEntryId), buf(plan.hash), buf(args.signature)],
+        [dec(args.snapshotId), buf(signer), args.note, adjustingEntryId === null ? null : dec(adjustingEntryId), buf(plan.adjustmentHash), buf(args.signature)],
       );
       return { resolutionId: BigInt(r.rows[0]!.resolution_id), adjustingEntryId, resolvedBy: signer };
     });

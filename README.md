@@ -37,7 +37,7 @@ What each step proves:
 8. **`run` → `BREAK` (exit 2):** the diff names alice, on-chain balance vs. ledger one unit lower, plus the unit parked in `SUSPENSE`.
 9. **`gate` → `CLOSED`:** the latest snapshot is a `BREAK`.
 10. **`run` again → a second `BREAK`:** an hourly job keeps reporting the break; one resolution covers all of them.
-11. **`resolve-break --print-typed-data`:** prints the EIP-712 typed data for the latest `BREAK`, including the hash of the reversing postings. Nothing is written.
+11. **`resolve-break --print-typed-data`:** prints the plan (one reversal of the `simulate-break` entry, with its postings) and the EIP-712 typed data for the latest unresolved `BREAK`, which includes the hash of those reversing postings. Nothing is written.
 12. **A signature by a key without `ISSUER_ADMIN_ROLE` is rejected** (the recovered address is named), and nothing is written.
 13. **The issuer admin's signature is accepted:** the reversing entry and the resolution row are written in one transaction.
 14. **`run` → `MATCH`:** the reversal restored alice's ledger balance. The original adjustment and its reversal both stay in the journal.
@@ -47,22 +47,27 @@ The same sequence runs in CI as `packages/runner/test/e2e/demo.int.test.ts`, whi
 
 ## Resolving a break (`resolve-break`)
 
-A resolution is an EIP-712 signature (domain `ArcTreasuryLedger`, version `1`, the chain id) over `Resolution(uint256 snapshotId, string note, bytes32 adjustmentHash)`. `adjustmentHash` commits to the exact reversing postings the CLI will write (32 zero bytes if there is nothing to reverse). The signer must hold `ISSUER_ADMIN_ROLE` in the `RoleRegistry` at the latest block. The CLI checks this on-chain before it writes anything.
+A resolution is an EIP-712 signature over `Resolution(uint256 snapshotId, string note, bytes32 adjustmentHash)`. The domain is `ArcTreasuryLedger`, version `1`, the chain id, and `verifyingContract` = the `RoleRegistry` address. That binds the signature to the registry that authorises it, so it cannot be replayed against another deployment on the same chain. The signer must hold `ISSUER_ADMIN_ROLE` in that registry at the latest block. The CLI checks this on-chain before it writes anything.
+
+The target is always the latest unresolved `BREAK`, whatever snapshots follow it. A resolution is one of two kinds:
+
+- **Attestation only.** A `MATCH` snapshot already follows the `BREAK` (for example, the break was cured by re-indexing). The ledger already agrees with the chain, so nothing is reversed and no journal entry is written. `adjustmentHash` is 32 zero bytes. The gate opens as soon as the resolution is recorded.
+- **Reversal.** No `MATCH` follows the `BREAK`. Every unreversed `MANUAL` adjustment gets a reversing entry, and `adjustmentHash` commits to exactly those postings. The gate stays `CLOSED` until the next reconcile returns `MATCH`; that reconcile is the check on the reversals.
 
 ```sh
-# 1. Print the typed data for the latest unresolved BREAK snapshot. Nothing is written.
+# 1. Print the plan (stderr) and the typed data to sign (stdout) for the latest unresolved BREAK.
+#    Nothing is written. READ THE PLAN before signing: target snapshot and block, mode, and for each
+#    reversal the entry it reverses, its memo and every posting.
 pnpm --silent runner resolve-break --snapshot 42 --note "why this break is resolved" --print-typed-data > resolution.json
 
 # 2. Sign it with the issuer admin key held in a hardware wallet or an encrypted keystore. Never paste a key.
 cast wallet sign --data --from-file resolution.json --ledger                 # or: --keystore <path>
 
-# 3. Submit the signature with the same snapshot and note.
+# 3. Submit the signature with the same snapshot and note. The plan is printed again before anything is written.
 pnpm runner resolve-break --snapshot 42 --note "why this break is resolved" --signature 0x...
 ```
 
-The target is always the latest unresolved `BREAK`, whatever snapshots follow it. If the break was cured without an adjustment (for example by re-indexing) and a `MATCH` followed, the gate reports `unresolved BREAK (id N)`. A resolution with nothing to reverse (`adjustmentHash` = 32 zero bytes) then attests to the cure and opens the gate immediately. Resolving while the latest snapshot is still a `BREAK` keeps the gate closed until the next reconcile returns `MATCH`.
-
-If the ledger changes between steps 1 and 3 (for example, another adjustment is posted), the signature no longer matches, recovers to another address and is rejected. Print the typed data again and re-sign.
+If the ledger changes between steps 1 and 3 (for example, another adjustment is posted), the signature no longer matches, recovers to another address and is rejected; nothing is written. Print the plan again, read it and re-sign.
 
 CLI exit codes: `0` ok (gate `OPEN`), `1` usage, refusal or unexpected error, `2` `BREAK` (gate `CLOSED`), `3` `ERROR` (including a failed sync), `4` another run holds the chain lock. The scheduled workflow `.github/workflows/sync-reconcile.yml` runs `pnpm runner run` hourly against the configured chain and the Neon database.
 
@@ -76,5 +81,6 @@ CLI exit codes: `0` ok (gate `OPEN`), `1` usage, refusal or unexpected error, `2
 - **Static analysis.** Aderyn is archived upstream (its release binaries are withdrawn). It is built from a pinned commit, and its findings are compared against a triaged baseline; it will not learn new detectors.
 - **The off-chain gate is procedural; the on-chain pause is the hard stop.** A closed gate stops the operators' tooling, but a transfer agent can still call `settle` directly. Only `pause()` on the token stops transfers on-chain.
 - **Lagging or lying RPC.** The reconciler reads at a pinned block and re-checks its hash, but an RPC endpoint that serves a consistent, false view could fake a `MATCH`. A cross-check against an independent endpoint is not yet implemented.
+- **The runner's configuration is a trust root.** `ROLE_REGISTRY_ADDRESS` (and every other contract address) comes from the runner's environment. Whoever controls the runner's configuration and its database decides which registry authorises resolutions.
 - **The database credential is a trust root.** The resolution signature and the `hasRole` check are enforced by the CLI, not by the database. Anyone holding `DATABASE_URL` could insert a resolution directly and reopen the gate, or write ledger rows the triggers allow.
 - **Scheduling.** GitHub cron is best-effort (it can run late, or be disabled after 60 days without activity). The gate therefore treats staleness (`MAX_STALENESS_BLOCKS`) as closed.

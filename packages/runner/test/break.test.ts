@@ -1,7 +1,7 @@
 import { getAddress, keccak256, recoverTypedDataAddress, toBytes, type Address } from 'viem';
 import { mnemonicToAccount } from 'viem/accounts';
 import { describe, expect, it } from 'vitest';
-import { adjustmentHash, resolutionTypedData, resolutionTypedDataJson, ZERO_HASH } from '../src/break.js';
+import { adjustmentHash, formatResolutionPlan, resolutionTypedData, resolutionTypedDataJson, ZERO_HASH, type ResolutionPlan } from '../src/break.js';
 import type { PostingDraft } from '../src/types.js';
 import { cfg } from './helpers.js';
 
@@ -56,9 +56,9 @@ describe('resolutionTypedData', () => {
   const c = cfg({ chainId: 31337 });
   const H = keccak256(toBytes('x'));
 
-  it('is the EIP-712 Resolution of decision 8 (domain ArcTreasuryLedger v1 + chainId, no verifying contract)', () => {
+  it('is the EIP-712 Resolution of decision 8 (domain ArcTreasuryLedger v1, chainId, verifyingContract = role registry)', () => {
     expect(resolutionTypedData(c, { snapshotId: 12n, note: 'fixed', adjustmentHash: H })).toEqual({
-      domain: { name: 'ArcTreasuryLedger', version: '1', chainId: 31337 },
+      domain: { name: 'ArcTreasuryLedger', version: '1', chainId: 31337, verifyingContract: c.roleRegistry },
       types: {
         Resolution: [
           { name: 'snapshotId', type: 'uint256' },
@@ -78,11 +78,61 @@ describe('resolutionTypedData', () => {
     expect(await recoverTypedDataAddress({ ...td, signature })).toBe(signer.address);
   });
 
+  it('a signature for another role registry recovers to a different address', async () => {
+    const signer = mnemonicToAccount('test test test test test test test test test test test junk', { addressIndex: 2 });
+    const other = cfg({ chainId: 31337, roleRegistry: V });
+    const signature = await signer.signTypedData(resolutionTypedData(other, { snapshotId: 3n, note: 'n', adjustmentHash: ZERO_HASH }));
+    const td = resolutionTypedData(c, { snapshotId: 3n, note: 'n', adjustmentHash: ZERO_HASH });
+    expect(await recoverTypedDataAddress({ ...td, signature })).not.toBe(signer.address);
+  });
+
   it('serialises to JSON with bigints as decimal strings', () => {
     const json = resolutionTypedDataJson(resolutionTypedData(c, { snapshotId: 123456789012345678901234567890n, note: 'n', adjustmentHash: H }));
     expect(json).not.toContain('\n');
     const parsed = JSON.parse(json) as { message: { snapshotId: string }; domain: { chainId: number } };
     expect(parsed.message.snapshotId).toBe('123456789012345678901234567890');
     expect(parsed.domain.chainId).toBe(31337);
+  });
+});
+
+describe('formatResolutionPlan', () => {
+  const H = keccak256(toBytes('plan'));
+  it('reversal mode: target, mode and reason, each reversed entry with its memo and every posting, then the hash', () => {
+    const plan: ResolutionPlan = {
+      target: { snapshotId: 3n, block: 12n },
+      mode: 'REVERSAL',
+      reason: 'no MATCH snapshot follows BREAK 3: the gate stays CLOSED until the next reconcile returns MATCH',
+      reversals: [
+        { reverses: 4n, memo: 'simulate-break', postings: [p('TTBILL', 'HOLDER_AVAILABLE', W, 'CREDIT', 1n), p('TTBILL', 'SUSPENSE', null, 'DEBIT', 1n)] },
+        { reverses: 9n, memo: 'two\nlines', postings: [p('USDC', 'EXTERNAL_CASH', V, 'DEBIT', 123456789012345678901234567890n)] },
+      ],
+      adjustmentHash: H,
+    };
+    expect(formatResolutionPlan(plan)).toEqual([
+      'resolution plan: BREAK snapshot 3 at block 12',
+      'mode: 2 reversal(s): no MATCH snapshot follows BREAK 3: the gate stays CLOSED until the next reconcile returns MATCH',
+      'reversal 1: reverses entry 4 (memo "simulate-break")',
+      `  asset=TTBILL class=HOLDER_AVAILABLE wallet=${W} direction=CREDIT amount=1`,
+      '  asset=TTBILL class=SUSPENSE wallet=null direction=DEBIT amount=1',
+      'reversal 2: reverses entry 9 (memo "two\\nlines")',
+      `  asset=USDC class=EXTERNAL_CASH wallet=${V} direction=DEBIT amount=123456789012345678901234567890`,
+      `adjustmentHash: ${H}`,
+    ]);
+  });
+
+  it('attestation mode: no journal entry', () => {
+    expect(
+      formatResolutionPlan({
+        target: { snapshotId: 3n, block: 12n },
+        mode: 'ATTESTATION',
+        reason: 'MATCH snapshot 5 follows BREAK 3: the ledger already agrees with the chain',
+        reversals: [],
+        adjustmentHash: ZERO_HASH,
+      }),
+    ).toEqual([
+      'resolution plan: BREAK snapshot 3 at block 12',
+      'mode: attestation only, no journal entry: MATCH snapshot 5 follows BREAK 3: the ledger already agrees with the chain',
+      `adjustmentHash: ${ZERO_HASH}`,
+    ]);
   });
 });

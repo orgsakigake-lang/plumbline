@@ -27,7 +27,8 @@ import {
   NoCheckpointError,
   NotAuthorizedError,
   NothingToResolveError,
-  resolutionToSign,
+  formatResolutionPlan,
+  prepareResolution,
   resolutionTypedDataJson,
   resolveBreak,
   simulateBreak,
@@ -71,8 +72,10 @@ commands:
                        given: it writes a deliberately false entry into the book of record and closes the
                        settlement gate until an ISSUER_ADMIN_ROLE holder signs a resolution.
   resolve-break --snapshot N --note "..." --print-typed-data
-                       print the EIP-712 typed data (JSON) to sign for the latest unresolved
-                       BREAK (even if a MATCH followed it); writes nothing
+                       print the EIP-712 typed data (JSON, stdout) to sign for the latest unresolved
+                       BREAK, and the plan of what will be written (stderr): read it before signing.
+                       If a MATCH already follows the BREAK, the resolution is an attestation only
+                       (no journal entry). Writes nothing
   resolve-break --snapshot N --note "..." --signature 0x...
                        verify the signature (signer must hold ISSUER_ADMIN_ROLE on-chain), then post the
                        reversing entries and the resolution in one transaction
@@ -236,7 +239,13 @@ interface Diff {
 }
 
 async function doReconcile(ctx: Ctx): Promise<number> {
-  const r = await runReconcile({ db: ctx.db, cfg: ctx.cfg, runId: ctx.runId });
+  let r: ReconResult | ReconSkipped;
+  try {
+    r = await runReconcile({ db: ctx.db, cfg: ctx.cfg, runId: ctx.runId });
+  } catch (err) {
+    ctx.io.err(`reconcile failed: ${sanitizeError(err, ctx.secrets)}`);
+    return EXIT.ERROR;
+  }
   if ('skipped' in r) {
     if (r.skipped === 'LOCKED') ctx.io.err(`reconcile: ${new ChainLockedError(ctx.cfg.chainId).message}`);
     else ctx.io.err('reconcile: no indexer checkpoint yet; nothing reconciled (run sync first)');
@@ -276,8 +285,15 @@ async function dispatch(cmd: Exclude<Command, { name: 'help' }>, ctx: Ctx): Prom
       return s === EXIT.OK ? doReconcile(ctx) : s;
     }
     case 'gate': {
-      const { client } = await firstWorkingClient(cfg);
-      const d = await readGate(db, cfg, await client.getBlockNumber({ cacheTime: 0 }));
+      let head: bigint;
+      try {
+        const { client } = await firstWorkingClient(cfg);
+        head = await client.getBlockNumber({ cacheTime: 0 });
+      } catch (err) {
+        io.err(`gate: cannot read the chain head: ${sanitizeError(err, ctx.secrets)}`);
+        return EXIT.ERROR;
+      }
+      const d = await readGate(db, cfg, head);
       io.out(gateLine(d));
       return d.open ? EXIT.OK : EXIT.BREAK;
     }
@@ -290,11 +306,18 @@ async function dispatch(cmd: Exclude<Command, { name: 'help' }>, ctx: Ctx): Prom
     }
     case 'resolve-break': {
       if (cmd.action.kind === 'print') {
-        io.out(resolutionTypedDataJson(await resolutionToSign({ db, cfg }, { snapshotId: cmd.snapshotId, note: cmd.note })));
+        // The plan (what will be written) goes to stderr for the operator to read; stdout carries only the
+        // signable JSON, so it can be redirected to a file for `cast wallet sign --data --from-file`.
+        const { plan, typedData } = await prepareResolution({ db, cfg }, { snapshotId: cmd.snapshotId, note: cmd.note });
+        for (const line of formatResolutionPlan(plan)) io.err(line);
+        io.out(resolutionTypedDataJson(typedData));
         return EXIT.OK;
       }
       const { client } = await firstWorkingClient(cfg);
-      const r = await resolveBreak({ db, cfg, client }, { snapshotId: cmd.snapshotId, note: cmd.note, signature: cmd.action.signature });
+      const onPlan = (plan: Parameters<typeof formatResolutionPlan>[0]): void => {
+        for (const line of formatResolutionPlan(plan)) io.err(line);
+      };
+      const r = await resolveBreak({ db, cfg, client, onPlan }, { snapshotId: cmd.snapshotId, note: cmd.note, signature: cmd.action.signature });
       io.out(
         `resolve-break: resolution ${r.resolutionId.toString(10)} for snapshot ${cmd.snapshotId.toString(10)} signed by ${r.resolvedBy} (ISSUER_ADMIN_ROLE); ` +
           (r.adjustingEntryId === null ? 'no reversing entry (no unreversed adjustment)' : `reversing entry ${r.adjustingEntryId.toString(10)}`),

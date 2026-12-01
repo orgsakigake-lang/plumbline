@@ -14,36 +14,41 @@ jobs:
   run:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    env:
-      DB_DRIVER: neon
-      # DATABASE_URL must be Neon's DIRECT (unpooled) endpoint, not the "-pooler" host: the run relies on a
-      # session advisory lock (pg_try_advisory_lock) held across several transactions on one connection,
-      # which a transaction-mode pooler does not preserve. It is a secret and is never echoed.
-      DATABASE_URL: ${{ secrets.DATABASE_URL }}
-      CHAIN_ID: ${{ vars.CHAIN_ID }}
-      RPC_URLS: ${{ vars.RPC_URLS }}
-      TOKEN_ADDRESS: ${{ vars.TOKEN_ADDRESS }}
-      SETTLEMENT_ADDRESS: ${{ vars.SETTLEMENT_ADDRESS }}
-      IDENTITY_REGISTRY_ADDRESS: ${{ vars.IDENTITY_REGISTRY_ADDRESS }}
-      ROLE_REGISTRY_ADDRESS: ${{ vars.ROLE_REGISTRY_ADDRESS }}
-      USDC_ADDRESS: ${{ vars.USDC_ADDRESS }}
-      NATIVE_TRANSFER_LOG_ADDRESS: ${{ vars.NATIVE_TRANSFER_LOG_ADDRESS }}
-      MULTICALL3_ADDRESS: ${{ vars.MULTICALL3_ADDRESS }}
-      START_BLOCK: ${{ vars.START_BLOCK }}
-      FINALITY_DEPTH: ${{ vars.FINALITY_DEPTH }}
-      LOG_RANGE_SIZE: ${{ vars.LOG_RANGE_SIZE }}
-      MAX_STALENESS_BLOCKS: ${{ vars.MAX_STALENESS_BLOCKS }}
+    # No job- or workflow-level env: the secret and the run config are given only to the step that needs them,
+    # never to the third-party actions or to `pnpm install`. Actions are pinned by full commit SHA.
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       # Exit codes: 0 MATCH; 2 BREAK and 3 ERROR fail the job; 4 means another run holds the chain lock
-      # (not a failure: that run will write the snapshot). The CLI prints only sanitised, line-oriented output.
+      # (not a failure: that run will write the snapshot). The CLI prints only sanitised, line-oriented output
+      # and this step never echoes its environment.
       - name: Sync and reconcile
+        env:
+          DB_DRIVER: neon
+          # DATABASE_URL must be Neon's DIRECT (unpooled) endpoint, not the "-pooler" host: the run relies on a
+          # session advisory lock (pg_try_advisory_lock) held across several transactions on one connection,
+          # which a transaction-mode pooler does not preserve.
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          # If RPC_URLS ever contains a keyed URL (an API key in the path or query), it must be the secret
+          # RPC_URLS, not a repository variable. The secret is used when set; otherwise the variable.
+          RPC_URLS: ${{ secrets.RPC_URLS || vars.RPC_URLS }}
+          CHAIN_ID: ${{ vars.CHAIN_ID }}
+          TOKEN_ADDRESS: ${{ vars.TOKEN_ADDRESS }}
+          SETTLEMENT_ADDRESS: ${{ vars.SETTLEMENT_ADDRESS }}
+          IDENTITY_REGISTRY_ADDRESS: ${{ vars.IDENTITY_REGISTRY_ADDRESS }}
+          ROLE_REGISTRY_ADDRESS: ${{ vars.ROLE_REGISTRY_ADDRESS }}
+          USDC_ADDRESS: ${{ vars.USDC_ADDRESS }}
+          NATIVE_TRANSFER_LOG_ADDRESS: ${{ vars.NATIVE_TRANSFER_LOG_ADDRESS }}
+          MULTICALL3_ADDRESS: ${{ vars.MULTICALL3_ADDRESS }}
+          START_BLOCK: ${{ vars.START_BLOCK }}
+          FINALITY_DEPTH: ${{ vars.FINALITY_DEPTH }}
+          LOG_RANGE_SIZE: ${{ vars.LOG_RANGE_SIZE }}
+          MAX_STALENESS_BLOCKS: ${{ vars.MAX_STALENESS_BLOCKS }}
         run: |
           code=0
           pnpm --silent runner run || code=$?

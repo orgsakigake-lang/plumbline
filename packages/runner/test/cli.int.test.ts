@@ -1,8 +1,9 @@
 import type { Config } from '@arc-dvp/core';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { resolutionToSign } from '../src/break.js';
 import { main } from '../src/cli.js';
 import { withChainLock } from '../src/lock.js';
-import { freshDb, startChain, type TestChain, type TestDb } from './harness.js';
+import { accounts, freshDb, startChain, type TestChain, type TestDb } from './harness.js';
 
 let chain: TestChain;
 let base: `0x${string}`;
@@ -84,6 +85,47 @@ describe('CLI main', () => {
       release();
       await holder;
     }
+  });
+
+  it('reconcile throwing (database unreachable): exit 3, sanitised; gate with no working RPC: exit 3, sanitised', async () => {
+    const badDb = new URL(t.url);
+    badDb.pathname = '/no_such_database_x';
+    const r = await cli(['reconcile'], envOf(chain.cfg(), badDb.toString()));
+    expect(r.code).toBe(3);
+    expect(r.err.join('\n')).toMatch(/^reconcile failed: /);
+    expect([...r.out, ...r.err].join('\n')).not.toContain(badDb.toString());
+
+    const keyed = 'http://127.0.0.1:1/v2/SECRETKEY123';
+    const g = await cli(['gate'], envOf(chain.cfg({ rpcUrls: [keyed] }), t.url));
+    expect(g.code).toBe(3);
+    expect(g.err.join('\n')).toContain('NoWorkingRpcError');
+    expect([...g.out, ...g.err].join('\n')).not.toContain('SECRETKEY123');
+  });
+
+  it('resolve-break: the plan goes to stderr, only the signable JSON to stdout; submit prints the plan before writing', async () => {
+    const env = envOf(chain.cfg(), t.url);
+    const alice = chain.holders[0]!;
+    await chain.registerIdentity(alice.address);
+    await chain.mint(alice.address, 5n);
+    expect((await cli(['run'], env)).code).toBe(0);
+    expect((await cli(['simulate-break', '--holder', alice.address], env)).code).toBe(0);
+    const broken = await cli(['run'], env);
+    expect(broken.code).toBe(2);
+    const snapshot = /\(snapshot (\d+)\)/.exec(broken.out.join('\n'))![1]!;
+    const p = await cli(['resolve-break', '--snapshot', snapshot, '--note', 'n', '--print-typed-data'], env);
+    expect(p.code).toBe(0);
+    expect(p.out).toHaveLength(1);
+    const typed = JSON.parse(p.out[0]!) as { message: { snapshotId: string } };
+    expect(typed.message.snapshotId).toBe(snapshot);
+    const block = /BREAK at block (\d+)/.exec(broken.out.join('\n'))![1]!;
+    expect(p.err[0]).toBe(`resolution plan: BREAK snapshot ${snapshot} at block ${block}`);
+    expect(p.err).toContain(`  asset=TTBILL class=HOLDER_AVAILABLE wallet=${alice.address} direction=CREDIT amount=1`);
+
+    const td = await resolutionToSign({ db: t.db, cfg: chain.cfg() }, { snapshotId: BigInt(snapshot), note: 'n' });
+    const s = await cli(['resolve-break', '--snapshot', snapshot, '--note', 'n', '--signature', await accounts[2]!.signTypedData(td)], env);
+    expect(s.code).toBe(0);
+    expect(s.err[0]).toBe(p.err[0]);
+    expect(s.out.at(-1)).toMatch(/^resolve-break: resolution 1 /);
   });
 
   it('gate before any reconciliation: CLOSED, exit 2', async () => {

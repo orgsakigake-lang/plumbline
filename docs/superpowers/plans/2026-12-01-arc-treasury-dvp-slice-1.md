@@ -32,7 +32,7 @@
 5. **Event order inside `forcedTransfer` and `recoveryAddress`** (the ledger needs available balance to cover each transfer): `TokensUnfrozen` (if any) → `Transfer` → annotation event → `TokensFrozen` on the new wallet (recovery only) → `AddressFrozen` on the new wallet (recovery only, if the old one was frozen).
 6. **DB driver seam.** The runner takes a `pg`-compatible pool. `DB_DRIVER=pg` (local, CI) uses `pg`; `DB_DRIVER=neon` uses `@neondatabase/serverless` `Pool`. Same API, same transactions.
 7. **Zero-amount `Transfer` logs** are stored in `chain_events` and produce no journal entry (postings must be > 0).
-8. **Break-resolution signature.** EIP-712, domain `{name:"ArcTreasuryLedger", version:"1", chainId}`, type `Resolution(uint256 snapshotId,string note,bytes32 adjustmentHash)`. `adjustmentHash` is `keccak256` of the UTF-8 JSON array of the adjustment's postings `{asset,class,wallet,direction,amount}`, keys in that order, sorted by `(asset,class,wallet,direction)`; `0x00…00` when there is no adjustment.
+8. **Break-resolution signature.** EIP-712, domain `{name:"ArcTreasuryLedger", version:"1", chainId, verifyingContract: ROLE_REGISTRY_ADDRESS}` (binds the signature to the registry that authorises it: no replay against another deployment on the same chain, no verification against a swapped registry), type `Resolution(uint256 snapshotId,string note,bytes32 adjustmentHash)`. `adjustmentHash` is `keccak256` of the UTF-8 JSON array of the adjustment's postings `{asset,class,wallet,direction,amount}`, keys in that order, sorted by `(asset,class,wallet,direction)`; `0x00…00` when there is no adjustment.
 
 ## Posting rules (the whole ledger mapping)
 

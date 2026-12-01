@@ -1,11 +1,14 @@
 import type { Config } from '@arc-dvp/core';
 import { getAddress, type Address } from 'viem';
+const NO_CODE = getAddress('0x00000000000000000000000000000000000dead1');
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   adjustmentHash,
   ChainLockedError,
   InvalidSignatureError,
   MainnetRefusedError,
+  NotAuthorizedError,
+  prepareResolution,
   NoCheckpointError,
   NothingToResolveError,
   resolutionToSign,
@@ -65,6 +68,32 @@ async function populate(): Promise<[Address, Address]> {
   await chain.mint(a.address, 1000n * E6);
   await chain.transfer(a, b.address, 10n * E6);
   return [a.address, b.address];
+}
+async function accountId(cls: string, wallet: Address | null, block: bigint): Promise<string> {
+  const w = wallet === null ? null : Buffer.from(wallet.slice(2), 'hex');
+  await t.db.query(
+    `INSERT INTO ledger_accounts (chain_id, asset_id, class, wallet, opened_at_block) VALUES ($1, 1, $2, $3, $4) ON CONFLICT DO NOTHING`,
+    [String(chain.chainId), cls, w, block.toString()],
+  );
+  const r = await t.db.query<{ account_id: string }>(
+    'SELECT account_id FROM ledger_accounts WHERE chain_id = $1 AND asset_id = 1 AND class = $2 AND wallet IS NOT DISTINCT FROM $3::bytea',
+    [String(chain.chainId), cls, w],
+  );
+  return r.rows[0]!.account_id;
+}
+/** A MANUAL tTBILL adjustment written directly (as an operator with database access could), not linked to anything. */
+async function manualAdjustment(from: { cls: string; wallet: Address | null }, to: { cls: string; wallet: Address | null }, amount: bigint, block: bigint, memo: string) {
+  const debit = await accountId(from.cls, from.wallet, block);
+  const credit = await accountId(to.cls, to.wallet, block);
+  await t.db.tx(async (c) => {
+    const e = await c.query<{ entry_id: string }>(
+      `INSERT INTO journal_entries (chain_id, source, entry_type, block_number, memo) VALUES ($1, 'MANUAL', 'ADJUSTMENT', $2, $3) RETURNING entry_id`,
+      [String(chain.chainId), block.toString(), memo],
+    );
+    const ins = 'INSERT INTO journal_postings (entry_id, account_id, asset_id, direction, amount) VALUES ($1, $2, 1, $3, $4)';
+    await c.query(ins, [e.rows[0]!.entry_id, debit, 'DEBIT', amount.toString()]);
+    await c.query(ins, [e.rows[0]!.entry_id, credit, 'CREDIT', amount.toString()]);
+  });
 }
 /** Holds the chain lock from another pool until the returned release() is called. */
 async function holdLock(): Promise<() => Promise<void>> {
@@ -276,6 +305,103 @@ describe('resolveBreak', () => {
     await expect(resolutionToSign(deps(), { snapshotId: r.snapshotId, note: 'n' })).rejects.toBeInstanceOf(NothingToResolveError);
     expect((await reconcile()).status).toBe('MATCH');
     expect(await gate()).toEqual({ open: true });
+  });
+
+  it('BREAK cured by an UNLINKED manual adjustment, then MATCH: resolve is an attestation only (no journal entry), gate OPEN, next reconcile still MATCH', async () => {
+    // A classifier fault drops the a -> b TRANSFER; an operator cures it with an unlinked MANUAL adjustment Z.
+    const [a, b] = await populate();
+    const dropTransfers = (e: ChainEventRow[], c: Config): ClassifiedTx => {
+      const out = classifyTransaction(e, c);
+      return { ...out, entries: out.entries.filter((x) => x.entryType !== 'TRANSFER') };
+    };
+    await sync(dropTransfers);
+    const broken = await reconcile();
+    expect(broken.status).toBe('BREAK');
+    const B = await lastCheckpoint();
+    await manualAdjustment({ cls: 'HOLDER_AVAILABLE', wallet: a }, { cls: 'HOLDER_AVAILABLE', wallet: b }, 10n * E6, B, 'operator cure: missing transfer');
+    const cured = await reconcile();
+    expect(cured.status).toBe('MATCH');
+
+    const { plan, typedData } = await prepareResolution(deps(), { snapshotId: broken.snapshotId, note: 'cured' });
+    expect(plan.mode).toBe('ATTESTATION');
+    expect(plan.reversals).toEqual([]);
+    expect(plan.reason).toContain(`MATCH snapshot ${cured.snapshotId}`);
+    expect(plan.target).toEqual({ snapshotId: broken.snapshotId, block: broken.block });
+    expect(typedData.message.adjustmentHash).toBe(ZERO_HASH);
+
+    const entries = await count('journal_entries');
+    const out = await resolveBreak(deps(), { snapshotId: broken.snapshotId, note: 'cured', signature: await issuer.signTypedData(typedData) });
+    expect(out.adjustingEntryId).toBeNull();
+    expect(await count('journal_entries')).toBe(entries);
+    expect(await readGate(t.db, chain.cfg(), await chain.client.getBlockNumber())).toEqual({ open: true });
+    expect((await reconcile()).status).toBe('MATCH');
+  });
+
+  it('BREAK then ERROR: the plan still reverses, the gate stays CLOSED until a MATCH', async () => {
+    const [a] = await populate();
+    await sync();
+    const { entryId } = await simulateBreak(deps(), { holder: a, amount: 1n });
+    const broken = await reconcile();
+    const err = await runReconcile({ db: t.db, cfg: chain.cfg({ rpcUrls: ['http://127.0.0.1:1'] }), runId: 'break-test' });
+    expect(err).toMatchObject({ status: 'ERROR' });
+    const { plan, typedData } = await prepareResolution(deps(), { snapshotId: broken.snapshotId, note: 'n' });
+    expect(plan.mode).toBe('REVERSAL');
+    expect(plan.reversals.map((r) => [r.reverses, r.memo])).toEqual([[entryId, 'simulate-break']]);
+    const out = await resolveBreak(deps(), { snapshotId: broken.snapshotId, note: 'n', signature: await issuer.signTypedData(typedData) });
+    expect(out.adjustingEntryId).not.toBeNull();
+    const gate = async () => readGate(t.db, chain.cfg(), await chain.client.getBlockNumber());
+    expect((await gate()).open).toBe(false);
+    expect((await reconcile()).status).toBe('MATCH');
+    expect(await gate()).toEqual({ open: true });
+  });
+
+  it('resolveBreak reports the plan through onPlan before writing', async () => {
+    const [a] = await populate();
+    await sync();
+    await simulateBreak(deps(), { holder: a, amount: 1n });
+    const r = await reconcile();
+    const td = await resolutionToSign(deps(), { snapshotId: r.snapshotId, note: 'n' });
+    const seen: string[] = [];
+    await resolveBreak({ ...deps(), onPlan: (p) => seen.push(`${p.mode}:${p.reversals.length}`) }, { snapshotId: r.snapshotId, note: 'n', signature: await issuer.signTypedData(td) });
+    expect(seen).toEqual(['REVERSAL:1']);
+  });
+
+  it('a new MANUAL adjustment between print and submit: rejected, nothing written', async () => {
+    const [a] = await populate();
+    await sync();
+    await simulateBreak(deps(), { holder: a, amount: 1n });
+    const r = await reconcile();
+    const signature = await issuer.signTypedData(await resolutionToSign(deps(), { snapshotId: r.snapshotId, note: 'n' }));
+    await simulateBreak(deps(), { holder: a, amount: 2n });
+    const entries = await count('journal_entries');
+    const postings = await count('journal_postings');
+    await expect(resolveBreak(deps(), { snapshotId: r.snapshotId, note: 'n', signature })).rejects.toBeInstanceOf(NotAuthorizedError);
+    expect(await count('journal_entries')).toBe(entries);
+    expect(await count('journal_postings')).toBe(postings);
+    expect(await count('recon_resolutions')).toBe(0);
+  });
+
+  it('a signature made for a different role registry is rejected', async () => {
+    const [a] = await populate();
+    await sync();
+    await simulateBreak(deps(), { holder: a, amount: 1n });
+    const r = await reconcile();
+    const elsewhere = await resolutionToSign(deps({ roleRegistry: NO_CODE }), { snapshotId: r.snapshotId, note: 'n' });
+    expect(elsewhere.domain?.verifyingContract).toBe(NO_CODE);
+    await expect(resolveBreak(deps(), { snapshotId: r.snapshotId, note: 'n', signature: await issuer.signTypedData(elsewhere) })).rejects.toBeInstanceOf(NotAuthorizedError);
+    expect(await count('recon_resolutions')).toBe(0);
+  });
+
+  it('a failing hasRole read (role registry address with no code) writes nothing', async () => {
+    const [a] = await populate();
+    await sync();
+    await simulateBreak(deps(), { holder: a, amount: 1n });
+    const r = await reconcile();
+    const td = await resolutionToSign(deps({ roleRegistry: NO_CODE }), { snapshotId: r.snapshotId, note: 'n' });
+    const entries = await count('journal_entries');
+    await expect(resolveBreak(deps({ roleRegistry: NO_CODE }), { snapshotId: r.snapshotId, note: 'n', signature: await issuer.signTypedData(td) })).rejects.toThrow();
+    expect(await count('journal_entries')).toBe(entries);
+    expect(await count('recon_resolutions')).toBe(0);
   });
 
   it('lock held -> ChainLockedError, nothing written', async () => {

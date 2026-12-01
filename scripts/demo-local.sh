@@ -11,6 +11,13 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
+# Nothing is inherited from the caller's environment: every variable the CLI or demo-setup reads is
+# cleared here and set explicitly below (an inherited NATIVE_TRANSFER_LOG_ADDRESS, RPC_URLS or
+# DATABASE_URL would otherwise point the demo at something else).
+unset CHAIN_ID RPC_URL RPC_URLS DATABASE_URL DB_DRIVER START_BLOCK FINALITY_DEPTH LOG_RANGE_SIZE \
+  MAX_STALENESS_BLOCKS TOKEN_ADDRESS SETTLEMENT_ADDRESS IDENTITY_REGISTRY_ADDRESS ROLE_REGISTRY_ADDRESS \
+  USDC_ADDRESS NATIVE_TRANSFER_LOG_ADDRESS MULTICALL3_ADDRESS DEMO_ADMIN_DATABASE_URL GITHUB_RUN_ID GITHUB_RUN_ATTEMPT
+
 # PUBLIC TEST KEYS: Anvil's well-known default accounts (mnemonic "test test ... junk"). They are
 # published in Foundry's docs and hold value on no real network. Never use them anywhere else.
 ISSUER_TEST_KEY=0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a   # account #2: ISSUER_ADMIN_ROLE
@@ -56,8 +63,8 @@ done
 step "Start PostgreSQL (docker compose) and wait until healthy; create database $DB"
 echo "\$ docker compose up -d --wait postgres"
 docker compose up -d --wait postgres
+DB_CREATED=1 # set first: if the migration fails after CREATE DATABASE, cleanup still drops it
 DEMO_ADMIN_DATABASE_URL="$ADMIN_URL" setup create-db "$DB"
-DB_CREATED=1
 
 step "Start Anvil on a free port"
 PORT="$(node -e "const s=require('net').createServer();s.listen(0,'127.0.0.1',()=>{console.log(s.address().port);s.close()})")"
@@ -73,7 +80,8 @@ step "Deploy MockUSDC, Multicall3 and the stack (forge script script/Deploy.s.so
 echo "\$ (cd contracts && forge build)"
 (cd contracts && forge build >/dev/null)
 export RPC_URL CHAIN_ID
-eval "$(setup deploy)"
+DEPLOY_ENV="$(setup deploy)"
+eval "$DEPLOY_ENV"
 export RPC_URLS="$RPC_URL" DATABASE_URL="postgres://arc:arc_local_dev@localhost:5432/$DB" DB_DRIVER=pg
 export FINALITY_DEPTH=0 LOG_RANGE_SIZE=1000 MAX_STALENESS_BLOCKS=100
 echo "token $TOKEN_ADDRESS, settlement $SETTLEMENT_ADDRESS, role registry $ROLE_REGISTRY_ADDRESS, deployed at block $START_BLOCK"
@@ -107,7 +115,7 @@ SNAPSHOT="$(echo "$OUT" | sed -n 's/^reconcile: BREAK at block [0-9]* (snapshot 
 [ -n "$SNAPSHOT" ] || { echo "demo: could not read the BREAK snapshot id" >&2; exit 1; }
 NOTE="simulate-break of 1 base unit reversed after review"
 
-step "Print the EIP-712 typed data to sign for snapshot $SNAPSHOT (writes nothing)"
+step "Print the plan (stderr) and the EIP-712 typed data to sign (stdout) for snapshot $SNAPSHOT; writes nothing"
 echo "\$ pnpm runner resolve-break --snapshot $SNAPSHOT --note \"$NOTE\" --print-typed-data > typed-data.json"
 pnpm --silent runner resolve-break --snapshot "$SNAPSHOT" --note "$NOTE" --print-typed-data > "$WORK/typed-data.json"
 cat "$WORK/typed-data.json"
