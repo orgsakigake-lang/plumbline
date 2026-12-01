@@ -170,7 +170,7 @@ contract ModularComplianceTest is Test {
         _bind(mods);
         (bool ok, bytes32 reason) = comp.checkTransfer(alice, bob, 50);
         assertFalse(ok);
-        assertEq(reason, bytes32("MAX_BALANCE"));
+        assertEq(reason, MaxBalanceModule(mods[1]).REASON());
         assertFalse(comp.canTransfer(alice, bob, 50));
         (ok, reason) = comp.checkTransfer(alice, bob, 10);
         assertTrue(ok);

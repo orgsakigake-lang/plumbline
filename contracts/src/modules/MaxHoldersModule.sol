@@ -6,6 +6,7 @@ import {IModularCompliance} from "../interfaces/IModularCompliance.sol";
 import {ITokenView} from "../interfaces/ITokenView.sol";
 
 contract MaxHoldersModule is IComplianceModule {
+    bytes32 public constant REASON = "MAX_HOLDERS";
     IModularCompliance public immutable compliance;
     uint256 public cap;
 
@@ -34,7 +35,7 @@ contract MaxHoldersModule is IComplianceModule {
         // holderCount() + 1 >= 1, so the subtraction below cannot underflow.
         uint256 after_ = t.holderCount() + 1;
         if (from != address(0) && t.balanceOf(from) == amount) after_ -= 1;
-        if (after_ > cap) return (false, bytes32("MAX_HOLDERS"));
+        if (after_ > cap) return (false, REASON);
         return (true, bytes32(0));
     }
 }

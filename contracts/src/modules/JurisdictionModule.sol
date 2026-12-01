@@ -6,6 +6,7 @@ import {IModularCompliance} from "../interfaces/IModularCompliance.sol";
 import {ITokenView} from "../interfaces/ITokenView.sol";
 
 contract JurisdictionModule is IComplianceModule {
+    bytes32 public constant REASON = "JURISDICTION";
     IModularCompliance public immutable compliance;
     mapping(uint16 => bool) public countryAllowed;
 
@@ -32,7 +33,7 @@ contract JurisdictionModule is IComplianceModule {
     function moduleCheck(address, address to, uint256) external view returns (bool, bytes32) {
         if (to == address(0)) return (true, bytes32(0));
         uint16 country = ITokenView(compliance.token()).identityRegistry().investorCountry(to);
-        if (!countryAllowed[country]) return (false, bytes32("JURISDICTION"));
+        if (!countryAllowed[country]) return (false, REASON);
         return (true, bytes32(0));
     }
 }

@@ -59,7 +59,7 @@ contract ModulesTest is Test {
     function test_jurisdiction_disallowedCountryFails() public view {
         (bool ok, bytes32 reason) = comp.checkTransfer(alice, carol, 1);
         assertFalse(ok);
-        assertEq(reason, bytes32("JURISDICTION"));
+        assertEq(reason, jur.REASON());
         (ok, reason) = comp.checkTransfer(alice, bob, 1);
         assertTrue(ok);
         assertEq(reason, bytes32(0));
@@ -68,7 +68,7 @@ contract ModulesTest is Test {
     function test_jurisdiction_mintToDisallowedFails_burnPasses() public view {
         (bool ok, bytes32 reason) = comp.checkTransfer(address(0), carol, 1);
         assertFalse(ok);
-        assertEq(reason, bytes32("JURISDICTION"));
+        assertEq(reason, jur.REASON());
         (ok,) = jur.moduleCheck(carol, address(0), 1);
         assertTrue(ok);
     }
@@ -104,14 +104,14 @@ contract ModulesTest is Test {
         address dave = makeAddr("dave");
         (bool ok, bytes32 reason) = holders.moduleCheck(alice, dave, 10);
         assertFalse(ok);
-        assertEq(reason, bytes32("MAX_HOLDERS"));
+        assertEq(reason, holders.REASON());
     }
 
     function test_holders_atCap_mintToNewWalletFails() public {
         _atCap();
         (bool ok, bytes32 reason) = holders.moduleCheck(address(0), makeAddr("dave"), 10);
         assertFalse(ok);
-        assertEq(reason, bytes32("MAX_HOLDERS"));
+        assertEq(reason, holders.REASON());
     }
 
     function test_holders_atCap_fullBalanceToNewWalletPasses() public {
@@ -172,7 +172,7 @@ contract ModulesTest is Test {
         bytes32 reason;
         (ok, reason) = bal.moduleCheck(alice, bob, 61);
         assertFalse(ok);
-        assertEq(reason, bytes32("MAX_BALANCE"));
+        assertEq(reason, bal.REASON());
     }
 
     function test_balance_selfTransferPasses() public {
