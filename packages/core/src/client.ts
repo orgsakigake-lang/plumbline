@@ -12,8 +12,31 @@ export class ChainIdMismatchError extends Error {
   }
 }
 
+/** Scheme + host[:port] only: drops userinfo, path (API keys live there) and query. Safe to log or record. */
+export function redactRpcUrl(url: string): string {
+  if (!URL.canParse(url)) return '<invalid-url>';
+  const u = new URL(url);
+  return `${u.protocol}//${u.host}`;
+}
+
+export interface RpcFailure {
+  endpoint: string;
+  reason: string;
+}
+
+/** Never carries raw errors or URLs: viem error messages embed the full (keyed) RPC URL. */
 export class NoWorkingRpcError extends AggregateError {
   override name = 'NoWorkingRpcError';
+  readonly failures: RpcFailure[];
+  constructor(failures: RpcFailure[]) {
+    super([], `no working RPC endpoint (${failures.map((f, i) => `#${i} ${f.endpoint}: ${f.reason}`).join('; ')})`);
+    this.failures = failures;
+  }
+}
+
+function sanitizedReason(e: unknown): string {
+  if (e instanceof ChainIdMismatchError) return `${e.name} expected=${e.expected} actual=${e.actual}`;
+  return e instanceof Error ? e.name : 'UnknownError';
 }
 
 /** Builds a client and verifies eth_chainId once; never returns a client for the wrong chain. */
@@ -37,8 +60,7 @@ export async function firstWorkingClient(
       failures.push(e);
     }
   }
-  const detail = cfg.rpcUrls
-    .map((u, i) => `${u}: ${failures[i] instanceof Error ? failures[i].message : String(failures[i])}`)
-    .join('; ');
-  throw new NoWorkingRpcError(failures, `no working RPC endpoint (${detail})`);
+  throw new NoWorkingRpcError(
+    cfg.rpcUrls.map((u, i) => ({ endpoint: redactRpcUrl(u), reason: sanitizedReason(failures[i]) })),
+  );
 }

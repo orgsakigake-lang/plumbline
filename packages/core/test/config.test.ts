@@ -92,8 +92,11 @@ describe('loadConfig', () => {
     expect(message({ ...good, DB_DRIVER: 'PG' })).toContain('DB_DRIVER');
   });
   it('never leaks DATABASE_URL in errors', () => {
-    expect(message({ ...good, DATABASE_URL: '', TOKEN_ADDRESS: 'x' })).not.toContain('s3cretpw');
-    const bad = { ...good, DATABASE_URL: 'not a url s3cretpw', DB_DRIVER: 'x' };
-    expect(message(bad)).not.toContain('s3cretpw');
+    const secretUrl = 'postgres://admin:s3cretpw@db.example.com:5432/arc?sslmode=require';
+    const m = message({ ...good, DATABASE_URL: secretUrl, TOKEN_ADDRESS: 'x', DB_DRIVER: 'sqlite', CHAIN_ID: '1243' });
+    expect(m).toContain('TOKEN_ADDRESS');
+    for (const s of ['s3cretpw', 'admin', 'db.example.com', 'postgres://']) expect(m).not.toContain(s);
+    // and a missing DATABASE_URL is reported by key only
+    expect(message({ ...good, DATABASE_URL: '' })).toContain('DATABASE_URL');
   });
 });

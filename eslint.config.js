@@ -4,6 +4,7 @@ import tseslint from 'typescript-eslint';
 const banMsg = 'Floating point is banned in packages/*/src: use bigint (the only bigint->number bridge is bigintToSafeNumber in amount.ts).';
 
 export default tseslint.config(
+  { linterOptions: { reportUnusedDisableDirectives: 'error' } },
   { ignores: ['**/node_modules/**', '**/dist/**', 'contracts/**', '.superpowers/**', '**/*.d.ts'] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
@@ -31,6 +32,13 @@ export default tseslint.config(
         { selector: "NewExpression[callee.name='Number']", message: banMsg },
         { selector: "CallExpression[callee.name=/^(parseFloat|parseInt)$/]", message: banMsg },
         { selector: "MemberExpression[object.name='Math']", message: banMsg },
+        { selector: "MemberExpression[object.name='Number']", message: banMsg },
+        { selector: "UnaryExpression[operator='+']", message: 'Unary + coerces to a float: banned in src.' },
+        { selector: "UnaryExpression[operator='~'] > UnaryExpression[operator='~']", message: '~~x truncates through a float: banned in src.' },
+        { selector: "BinaryExpression[operator='|'][right.value=0]", message: 'x | 0 truncates through a float: banned in src.' },
+        { selector: "BinaryExpression[operator='|'][left.value=0]", message: 'x | 0 truncates through a float: banned in src.' },
+        { selector: "Literal[value=type(number)][raw=/^[^xX]*[.eE]/]", message: 'Non-integer numeric literals are banned in src.' },
+        { selector: "CallExpression[callee.property.name='toFixed']", message: banMsg },
       ],
     },
   },

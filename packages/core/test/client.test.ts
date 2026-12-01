@@ -6,6 +6,7 @@ import {
   createVerifiedClient,
   firstWorkingClient,
   loadConfig,
+  redactRpcUrl,
   type Config,
 } from '../src/index.js';
 
@@ -81,8 +82,30 @@ describe('firstWorkingClient', () => {
     const e = err as NoWorkingRpcError;
     expect(e).toBeInstanceOf(AggregateError);
     expect(e.name).toBe('NoWorkingRpcError');
-    expect(e.errors).toHaveLength(3);
-    expect(e.errors[0]).toBeInstanceOf(ChainIdMismatchError);
-    for (const u of ['http://one', 'http://two', 'http://three']) expect(e.message).toContain(u);
+    expect(e.failures).toEqual([
+      { endpoint: 'http://one', reason: 'ChainIdMismatchError expected=5042002 actual=1' },
+      { endpoint: 'http://two', reason: 'UnknownRpcError' },
+      { endpoint: 'http://three', reason: 'UnknownRpcError' },
+    ]);
+    expect(e.errors).toEqual([]);
+  });
+  it('never leaks URL secrets via message, failures or JSON', async () => {
+    const secret = 'https://user:pw@rpc.example.com/v2/SECRETKEY?x=SECRET';
+    const keyed = loadConfig({ ...base, RPC_URLS: `${secret},https://other.example/KEY2` });
+    const err = (await firstWorkingClient(keyed, (url) =>
+      stub(new Error(`HTTP request failed. URL: ${url}`)),
+    ).catch((e: unknown) => e)) as NoWorkingRpcError;
+    expect(err).toBeInstanceOf(NoWorkingRpcError);
+    const all = [err.message, JSON.stringify(err.failures), JSON.stringify(err), String(err.stack ?? '')].join('\n');
+    for (const s of ['SECRETKEY', 'SECRET', 'user', 'pw', 'KEY2', '/v2/']) expect(all).not.toContain(s);
+    expect(err.failures[0]?.endpoint).toBe('https://rpc.example.com');
+  });
+});
+
+describe('redactRpcUrl', () => {
+  it('keeps only scheme and host:port', () => {
+    expect(redactRpcUrl('https://user:pw@rpc.example.com:8545/v2/KEY?x=1#f')).toBe('https://rpc.example.com:8545');
+    expect(redactRpcUrl('http://localhost:8545')).toBe('http://localhost:8545');
+    expect(redactRpcUrl('not a url SECRET')).toBe('<invalid-url>');
   });
 });
