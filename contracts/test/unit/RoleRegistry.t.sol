@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.28;
 
-import {Test} from "forge-std/Test.sol";
+import {Test, Vm} from "forge-std/Test.sol";
 import {IAccessControl} from "@openzeppelin/contracts/access/IAccessControl.sol";
 import {RoleRegistry} from "../../src/RoleRegistry.sol";
 import {IRoleRegistry} from "../../src/interfaces/IRoleRegistry.sol";
@@ -44,6 +44,17 @@ contract RoleRegistryTest is Test {
         vm.prank(co);
         registry.emergencyRevoke(Roles.ISSUER_ADMIN_ROLE, issuer);
         assertFalse(registry.hasRole(Roles.ISSUER_ADMIN_ROLE, issuer));
+    }
+
+    function test_emergencyRevoke_noEventWhenAccountLacksRole() public {
+        vm.recordLogs();
+        vm.prank(co);
+        registry.emergencyRevoke(Roles.TRANSFER_AGENT_ROLE, stranger);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 i = 0; i < logs.length; i++) {
+            assertTrue(logs[i].topics[0] != EmergencyRevoked.selector);
+        }
+        assertEq(logs.length, 0);
     }
 
     function test_emergencyRevoke_revertsForNonOfficer() public {

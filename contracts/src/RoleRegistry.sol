@@ -29,7 +29,6 @@ contract RoleRegistry is AccessControlDefaultAdminRules, IRoleRegistry {
         if (role != Roles.TRANSFER_AGENT_ROLE && role != Roles.ISSUER_ADMIN_ROLE) {
             revert RoleNotEmergencyRevocable(role);
         }
-        _revokeRole(role, account);
-        emit EmergencyRevoked(role, account, msg.sender);
+        if (_revokeRole(role, account)) emit EmergencyRevoked(role, account, msg.sender);
     }
 }
