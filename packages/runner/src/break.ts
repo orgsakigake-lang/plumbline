@@ -44,6 +44,10 @@ export class NotAuthorizedError extends Error {
 export class InvalidSignatureError extends Error {
   override name = 'InvalidSignatureError';
 }
+/** A MANUAL entry is newer than the MATCH an attestation would rely on: that MATCH no longer vouches for the ledger. */
+export class LedgerChangedSinceMatchError extends Error {
+  override name = 'LedgerChangedSinceMatchError';
+}
 
 export interface BreakDeps {
   db: Db;
@@ -243,19 +247,20 @@ export function formatResolutionPlan(plan: ResolutionPlan): string[] {
 /**
  * Steps 1-4 of resolve-break, read-only, on the locked connection. The target is the latest BREAK of the
  * chain whatever snapshots follow it; it must not be resolved yet and must be `snapshotId`. If a MATCH
- * snapshot follows it, the plan is an attestation only. Otherwise every MANUAL ADJUSTMENT that is neither a
+ * snapshot follows it, the plan is an attestation only, unless a MANUAL entry is newer than the ledger
+ * high-water mark of the newest such MATCH (LedgerChangedSinceMatchError: reconcile first). Otherwise every MANUAL ADJUSTMENT that is neither a
  * reversal nor reversed gets one reversing entry (ascending entry_id), and the hash covers the reversing
  * postings of all of them, in creation order.
  */
 async function planResolution(s: Db, cfg: Config, snapshotId: bigint): Promise<InternalPlan> {
   const chain = chainKey(cfg);
   // The latest BREAK of the chain, whether a resolution covers it (a resolution covers its snapshot and
-  // every earlier BREAK), and the first MATCH after it, if any.
+  // every earlier BREAK), and the newest MATCH after it, if any.
   const latest = await s.query<{ snapshot_id: string; block_number: string; resolved: boolean; match_after: string | null }>(
     `SELECT b.snapshot_id, b.block_number,
             EXISTS (SELECT 1 FROM recon_resolutions r JOIN recon_snapshots rs ON rs.snapshot_id = r.snapshot_id
                      WHERE rs.chain_id = b.chain_id AND r.snapshot_id >= b.snapshot_id) AS resolved,
-            (SELECT min(m.snapshot_id)::text FROM recon_snapshots m
+            (SELECT max(m.snapshot_id)::text FROM recon_snapshots m
               WHERE m.chain_id = b.chain_id AND m.status = 'MATCH' AND m.snapshot_id > b.snapshot_id) AS match_after
        FROM recon_snapshots b
       WHERE b.chain_id = $1 AND b.status = 'BREAK'
@@ -270,6 +275,24 @@ async function planResolution(s: Db, cfg: Config, snapshotId: bigint): Promise<I
   }
   const target = { snapshotId, block: BigInt(l.block_number) };
   if (l.match_after !== null) {
+    // The MATCH vouches only for the ledger it saw: a MANUAL entry newer than its high-water mark (same
+    // well-formedness rule as the settlement_gate view; a missing or malformed mark counts as 0) refuses.
+    const changed = await s.query<{ id: string | null }>(
+      `SELECT max(e.entry_id)::text AS id FROM journal_entries e
+        WHERE e.chain_id = $1 AND e.source = 'MANUAL'
+          AND e.entry_id > (SELECT CASE WHEN jsonb_typeof(m.checks -> 'ledgerHighWater') = 'string'
+                                         AND (m.checks ->> 'ledgerHighWater') ~ '^[0-9]{1,18}$'
+                                        THEN (m.checks ->> 'ledgerHighWater')::bigint ELSE 0 END
+                              FROM recon_snapshots m WHERE m.snapshot_id = $2)`,
+      [chain, l.match_after],
+    );
+    const newer = changed.rows[0]?.id ?? null;
+    if (newer !== null) {
+      throw new LedgerChangedSinceMatchError(
+        `chain ${cfg.chainId}: MANUAL entry ${newer} is newer than MATCH snapshot ${l.match_after}, which follows BREAK ${l.snapshot_id}: ` +
+          'that MATCH no longer vouches for the ledger; reconcile first, then resolve the latest BREAK',
+      );
+    }
     return {
       plan: {
         target,

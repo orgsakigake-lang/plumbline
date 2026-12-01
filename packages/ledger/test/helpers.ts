@@ -5,7 +5,7 @@ import { migrate } from '../src/migrate.js';
 
 /** Base URL of a Postgres the tests may create and drop databases on (docker-compose.yml defaults). */
 export const BASE_URL =
-  process.env['TEST_DATABASE_URL'] ?? 'postgres://arc:arc_local_dev@localhost:5432/arc_treasury';
+  process.env['TEST_DATABASE_URL'] ?? 'postgres://arc:arc_local_dev@127.0.0.1:5433/arc_treasury';
 
 export const CHAIN = 5042002n;
 export const START_BLOCK = 100n;
@@ -131,11 +131,13 @@ export async function posting(
 }
 
 /** Inserts a recon snapshot; returns snapshot_id. */
-export async function snapshot(db: Db, status: 'MATCH' | 'BREAK' | 'ERROR', chainId = CHAIN): Promise<string> {
+export async function snapshot(
+  db: Db, status: 'MATCH' | 'BREAK' | 'ERROR', chainId = CHAIN, checks: object = {},
+): Promise<string> {
   const r = await db.query<{ snapshot_id: string }>(
     `INSERT INTO recon_snapshots (chain_id, block_number, status, checks, diff_payload, rpc_endpoint, run_id)
-     VALUES ($1, 200, $2, '{}', $3, 'http://rpc', 'run-1') RETURNING snapshot_id`,
-    [chainId, status, status === 'MATCH' ? null : '{"diff":1}'],
+     VALUES ($1, 200, $2, $3, $4, 'http://rpc', 'run-1') RETURNING snapshot_id`,
+    [chainId, status, JSON.stringify(checks), status === 'MATCH' ? null : '{"diff":1}'],
   );
   return r.rows[0]!.snapshot_id;
 }
@@ -145,4 +147,39 @@ export async function resolve(db: Db, snapshotId: string): Promise<void> {
     `INSERT INTO recon_resolutions (snapshot_id, resolved_by, note, signature) VALUES ($1, $2, 'fixed', '\\x01')`,
     [snapshotId, wallet(0xad)],
   );
+}
+
+/**
+ * Inserts a balanced MANUAL adjustment (two postings) on `chainId`, creating a throwaway asset and two
+ * accounts for it on first use. Returns entry_id.
+ */
+export async function manualEntry(db: Db, chainId = CHAIN): Promise<string> {
+  return db.tx(async (c) => {
+    const assetId = chainId === CHAIN ? 90 : 91;
+    await c.query(
+      `INSERT INTO assets (asset_id, chain_id, code, decimals) VALUES ($1, $2, 'TTBILL', 6) ON CONFLICT DO NOTHING`,
+      [assetId, chainId],
+    );
+    const acct = async (cls: string): Promise<string> => {
+      await c.query(
+        `INSERT INTO ledger_accounts (chain_id, asset_id, class, wallet, opened_at_block)
+         VALUES ($1, $2, $3, NULL, 0) ON CONFLICT DO NOTHING`,
+        [chainId, assetId, cls],
+      );
+      return (await c.query<{ account_id: string }>(
+        'SELECT account_id FROM ledger_accounts WHERE chain_id = $1 AND asset_id = $2 AND class = $3',
+        [chainId, assetId, cls],
+      )).rows[0]!.account_id;
+    };
+    const debit = await acct('SUSPENSE');
+    const credit = await acct('ISSUANCE');
+    const e = (await c.query<{ entry_id: string }>(
+      `INSERT INTO journal_entries (chain_id, source, entry_type, block_number, memo)
+       VALUES ($1, 'MANUAL', 'ADJUSTMENT', 200, 'test adjustment') RETURNING entry_id`,
+      [chainId],
+    )).rows[0]!.entry_id;
+    await posting(c, e, debit, assetId, 'DEBIT', '1');
+    await posting(c, e, credit, assetId, 'CREDIT', '1');
+    return e;
+  });
 }

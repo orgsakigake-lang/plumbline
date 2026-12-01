@@ -142,6 +142,10 @@ function stubClient(request: EIP1193RequestFn): PublicClient {
   return createPublicClient({ transport: custom({ request }, { retryCount: 0 }) }) as PublicClient;
 }
 
+async function maxEntryId(): Promise<string> {
+  return (await t.db.query<{ id: string }>('SELECT max(entry_id)::text AS id FROM journal_entries')).rows[0]!.id;
+}
+
 describe('runReconcile', () => {
   it('MATCH after a mixed history: holders_checked = number of holder wallets, onchain_total_supply == ledger_total_supply', async () => {
     const holders = await populate();
@@ -165,6 +169,7 @@ describe('runReconcile', () => {
       noNegativeBalances: { ok: true },
       suspense: { ok: true },
       nonHolderToken: { ok: true },
+      ledgerHighWater: await maxEntryId(),
     });
     expect(s.rpc_endpoint).toBe(redactRpcUrl(chain.rpcUrl));
     expect(s.run_id).toBe('recon-test');
@@ -189,6 +194,7 @@ describe('runReconcile', () => {
     expect(s.checks['holders']).toEqual({ ok: false, checked: 3 });
     expect(s.checks['totalSupply']).toEqual({ ok: true });
     expect(s.checks['trialBalance']).toEqual({ ok: true });
+    expect(s.checks['ledgerHighWater']).toBe(await maxEntryId());
     expect(s.onchain_total_supply).toBe(s.ledger_total_supply);
     expect(await gate()).toBe('CLOSED');
   });
@@ -458,7 +464,7 @@ describe('runReconcile', () => {
     expect(r.status).toBe('BREAK');
     const s = await snapshot(r.snapshotId);
     expect(s.diff_payload!.diffs).toEqual([{ check: 'suspense', asset: 'USDC', field: 'balance', onchain: null, ledger: '3' }]);
-    expect(Object.entries(s.checks).filter(([, v]) => !v.ok).map(([k]) => k)).toEqual(['suspense']);
+    expect(Object.entries(s.checks).filter(([k, v]) => k !== 'ledgerHighWater' && !v.ok).map(([k]) => k)).toEqual(['suspense']);
   });
 
   it('tTBILL booked to a non-holder class (HOLDER_AVAILABLE -> EXTERNAL_CASH) is a BREAK on nonHolderToken', async () => {

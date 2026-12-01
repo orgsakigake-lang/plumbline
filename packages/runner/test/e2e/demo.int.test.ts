@@ -71,6 +71,8 @@ describe('local demo sequence', () => {
     expect(await gate()).toEqual({ open: true });
 
     const { entryId: adjustmentId } = await simulateBreak(deps(), { holder: alice.address, amount: 1n });
+    // The gate closes at once, before any reconcile: the ledger changed since the last MATCH.
+    expect(await gate()).toEqual({ open: false, reason: `ledger changed since last MATCH (manual entry ${adjustmentId})` });
 
     const broken = await run();
     expect(broken.status).toBe('BREAK');
@@ -127,6 +129,8 @@ describe('local demo sequence', () => {
     expect(`0x${row.adjustment_hash.toString('hex')}`).toBe(typed.message.adjustmentHash);
     expect(`0x${row.signature.toString('hex')}`).toBe(signature);
 
+    // The reversal is a MANUAL entry too: CLOSED until the next MATCH has seen it.
+    expect((await gate()).open).toBe(false);
     const fixed = await run();
     expect(fixed.status).toBe('MATCH');
     expect(exitCodeFor(fixed)).toBe(0);

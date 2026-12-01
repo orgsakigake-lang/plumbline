@@ -88,7 +88,8 @@ CREATE TRIGGER journal_postings_entry_open
   FOR EACH ROW EXECUTE FUNCTION public.assert_entry_open();
 
 -- 3. Immutability ------------------------------------------------------------------------------
--- No UPDATE, DELETE or TRUNCATE on the append-only tables, whoever the caller is (the table
+-- No UPDATE, DELETE or TRUNCATE on the append-only tables and the insert-only reference data
+-- (assets, ledger_accounts: an UPDATE of an account's class would flip the sign of its balance), whoever the caller is (the table
 -- owner included; only a superuser or the owner can disable triggers, and ledger_app is neither).
 -- No foreign key in this schema uses an ON DELETE / ON UPDATE action.
 CREATE FUNCTION public.forbid_mutation() RETURNS trigger
@@ -103,7 +104,7 @@ DECLARE
 BEGIN
   FOREACH t IN ARRAY ARRAY['journal_entries', 'journal_postings', 'chain_events', 'settlements',
                            'indexer_checkpoints', 'recon_snapshots', 'recon_resolutions', 'kyc_events',
-                           'audit_log', 'chain_config']
+                           'audit_log', 'chain_config', 'assets', 'ledger_accounts']
   LOOP
     EXECUTE pg_catalog.format(
       'CREATE TRIGGER %I BEFORE UPDATE OR DELETE ON public.%I FOR EACH ROW EXECUTE FUNCTION public.forbid_mutation()',

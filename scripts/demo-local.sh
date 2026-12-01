@@ -24,7 +24,7 @@ ISSUER_TEST_KEY=0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab36
 OUTSIDER_TEST_KEY=0xdbda1821b80551c9d65939329250298aa3472ba22feea921c0cf5d620ea67b97 # account #8: no role
 ALICE=0x9965507D1a55bcC2695C58ba16FB37d819B0A4dc                                     # account #5
 
-ADMIN_URL="postgres://arc:arc_local_dev@localhost:5432/arc_treasury"
+ADMIN_URL="postgres://arc:arc_local_dev@127.0.0.1:5433/arc_treasury"
 DB="demo_$(date +%s)_${RANDOM}"
 WORK="$(mktemp -d)"
 ANVIL_PID=""
@@ -82,7 +82,7 @@ echo "\$ (cd contracts && forge build)"
 export RPC_URL CHAIN_ID
 DEPLOY_ENV="$(setup deploy)"
 eval "$DEPLOY_ENV"
-export RPC_URLS="$RPC_URL" DATABASE_URL="postgres://arc:arc_local_dev@localhost:5432/$DB" DB_DRIVER=pg
+export RPC_URLS="$RPC_URL" DATABASE_URL="postgres://arc:arc_local_dev@127.0.0.1:5433/$DB" DB_DRIVER=pg
 export FINALITY_DEPTH=0 LOG_RANGE_SIZE=1000 MAX_STALENESS_BLOCKS=100
 echo "token $TOKEN_ADDRESS, settlement $SETTLEMENT_ADDRESS, role registry $ROLE_REGISTRY_ADDRESS, deployed at block $START_BLOCK"
 

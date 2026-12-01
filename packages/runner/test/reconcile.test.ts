@@ -14,6 +14,7 @@ const ledger = (over: Partial<LedgerSnapshot> = {}): LedgerSnapshot => ({
   ],
   settlements: [],
   orphans: [],
+  highWater: '0',
   trial: [
     { code: 'TTBILL', net: '0' },
     { code: 'USDC', net: '0' },

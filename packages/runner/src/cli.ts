@@ -23,6 +23,7 @@ import { getAddress, isAddress, type Address, type Hex } from 'viem';
 import {
   ChainLockedError,
   InvalidSignatureError,
+  LedgerChangedSinceMatchError,
   MainnetRefusedError,
   NoCheckpointError,
   NotAuthorizedError,
@@ -171,7 +172,7 @@ export function errorExitCode(err: unknown): number {
 const OWN_ERRORS = [
   UsageError, ConfigError, NoWorkingRpcError, ChainIdMismatchError, InvalidAmountError,
   ChainLockedError, NoCheckpointError, UnknownHolderError, MainnetRefusedError, NothingToResolveError,
-  StaleSnapshotError, NotAuthorizedError, InvalidSignatureError,
+  StaleSnapshotError, NotAuthorizedError, InvalidSignatureError, LedgerChangedSinceMatchError,
   ConfigMismatchError, ReorgDetectedError, RpcResponseError,
   ClassificationError, PendingLogError, RemovedLogError, UnknownEventError,
 ];

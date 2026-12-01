@@ -41,11 +41,17 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, public, pg_temp AS $$
    ORDER BY a.account_id
 $$;
 
--- One row per configured chain. OPEN iff the latest snapshot is MATCH and no BREAK snapshot is
--- newer than the newest snapshot any resolution of that chain references (a resolution covers its
--- snapshot and every earlier BREAK; 0002's assert_resolution_target() guarantees a resolution
--- references the then-latest BREAK of its chain). The API adds the staleness check against the
--- chain tip.
+-- One row per configured chain. OPEN iff
+--  1. the latest snapshot is MATCH, and
+--  2. no BREAK snapshot is newer than the newest snapshot any resolution of that chain references (a
+--     resolution covers its snapshot and every earlier BREAK; 0002's assert_resolution_target()
+--     guarantees a resolution references the then-latest BREAK of its chain), and
+--  3. no MANUAL journal entry of that chain is newer than the ledger high-water mark the latest MATCH
+--     recorded (checks->>'ledgerHighWater': the max entry_id of the chain visible to that reconcile, a
+--     decimal string). A MATCH without a well-formed mark counts as mark 0, so any MANUAL entry closes
+--     the gate until the next reconcile has seen it. CHAIN entries are covered by the next reconcile
+--     and the staleness check; a MANUAL entry is an off-chain change the chain cannot explain.
+-- The API adds the staleness check against the chain tip.
 CREATE VIEW public.settlement_gate AS
 SELECT cc.chain_id,
        CASE WHEN latest.status = 'MATCH' AND NOT EXISTS (
@@ -56,12 +62,20 @@ SELECT cc.chain_id,
                          FROM public.recon_resolutions r
                          JOIN public.recon_snapshots s ON s.snapshot_id = r.snapshot_id
                         WHERE s.chain_id = cc.chain_id), 0))
+             AND NOT EXISTS (
+              SELECT 1 FROM public.journal_entries e
+               WHERE e.chain_id = cc.chain_id AND e.source = 'MANUAL'
+                 AND e.entry_id > latest.ledger_high_water)
             THEN 'OPEN' ELSE 'CLOSED' END AS state,
        latest.snapshot_id AS latest_snapshot_id,
        latest.status      AS latest_status
   FROM public.chain_config cc
   LEFT JOIN LATERAL (
-       SELECT s.snapshot_id, s.status FROM public.recon_snapshots s
+       SELECT s.snapshot_id, s.status,
+              CASE WHEN pg_catalog.jsonb_typeof(s.checks -> 'ledgerHighWater') = 'string'
+                    AND (s.checks ->> 'ledgerHighWater') ~ '^[0-9]{1,18}$'
+                   THEN (s.checks ->> 'ledgerHighWater')::bigint ELSE 0 END AS ledger_high_water
+         FROM public.recon_snapshots s
         WHERE s.chain_id = cc.chain_id
         ORDER BY s.snapshot_id DESC LIMIT 1) latest ON true;
 

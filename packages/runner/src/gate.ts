@@ -1,6 +1,7 @@
 /**
- * The settlement gate as the CLI reports it: the settlement_gate view (latest snapshot MATCH and no
- * unresolved BREAK) plus the staleness check against the chain head (design spec §7).
+ * The settlement gate as the CLI reports it: the settlement_gate view (latest snapshot MATCH, no
+ * unresolved BREAK, no MANUAL journal entry newer than the ledger high-water mark that MATCH recorded)
+ * plus the staleness check against the chain head (design spec §7).
  */
 import type { Config } from '@arc-dvp/core';
 import type { Db } from '@arc-dvp/ledger';
@@ -11,6 +12,8 @@ export interface GateInputs {
   latest: { snapshotId: bigint; status: 'MATCH' | 'BREAK' | 'ERROR'; block: bigint } | null;
   /** The newest BREAK snapshot newer than every resolved one, if any. */
   unresolvedBreakId: bigint | null;
+  /** The newest MANUAL entry of the chain newer than the latest snapshot's ledgerHighWater mark, if any. */
+  manualEntryAfterMatch: bigint | null;
   head: bigint;
   maxStalenessBlocks: bigint;
 }
@@ -24,6 +27,9 @@ export function gateDecision(i: GateInputs): GateDecision {
     return { open: false, reason: `latest snapshot is ${i.latest.status} (id ${dec(i.latest.snapshotId)}, block ${dec(i.latest.block)})` };
   }
   if (i.unresolvedBreakId !== null) return { open: false, reason: `unresolved BREAK (id ${dec(i.unresolvedBreakId)})` };
+  if (i.manualEntryAfterMatch !== null) {
+    return { open: false, reason: `ledger changed since last MATCH (manual entry ${dec(i.manualEntryAfterMatch)})` };
+  }
   if (i.head - i.latest.block > i.maxStalenessBlocks) {
     return { open: false, reason: `stale: last MATCH at block ${dec(i.latest.block)}, head ${dec(i.head)}, limit ${dec(i.maxStalenessBlocks)} blocks` };
   }
@@ -54,12 +60,24 @@ export async function readGate(db: Db, cfg: Config, head: bigint): Promise<GateD
                                          WHERE s.chain_id = $1), 0)`,
       [chain],
     );
+    // Same well-formedness rule as the view: a mark that is not a string of 1-18 digits counts as 0.
+    const manual = await c.query<{ id: string | null }>(
+      `SELECT max(e.entry_id)::text AS id FROM journal_entries e
+        WHERE e.chain_id = $1 AND e.source = 'MANUAL'
+          AND e.entry_id > coalesce((
+                SELECT CASE WHEN jsonb_typeof(s.checks -> 'ledgerHighWater') = 'string'
+                             AND (s.checks ->> 'ledgerHighWater') ~ '^[0-9]{1,18}$'
+                            THEN (s.checks ->> 'ledgerHighWater')::bigint ELSE 0 END
+                  FROM recon_snapshots s WHERE s.chain_id = $1 ORDER BY s.snapshot_id DESC LIMIT 1), 0)`,
+      [chain],
+    );
     const view = await c.query<{ state: string }>('SELECT state FROM settlement_gate WHERE chain_id = $1', [chain]);
-    return { latest: latest.rows[0], unresolved: unresolved.rows[0]?.id ?? null, view: view.rows[0]?.state };
+    return { latest: latest.rows[0], unresolved: unresolved.rows[0]?.id ?? null, manual: manual.rows[0]?.id ?? null, view: view.rows[0]?.state };
   });
   const decision = gateDecision({
     latest: r.latest === undefined ? null : { snapshotId: BigInt(r.latest.snapshot_id), status: r.latest.status, block: BigInt(r.latest.block_number) },
     unresolvedBreakId: r.unresolved === null ? null : BigInt(r.unresolved),
+    manualEntryAfterMatch: r.manual === null ? null : BigInt(r.manual),
     head,
     maxStalenessBlocks: cfg.maxStalenessBlocks,
   });

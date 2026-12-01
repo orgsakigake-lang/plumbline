@@ -19,7 +19,7 @@ const env = (k: string): string => {
   if (v === undefined || v === '') throw new Error(`demo-setup: ${k} is not set`);
   return v;
 };
-const adminUrl = (): string => process.env['DEMO_ADMIN_DATABASE_URL'] ?? 'postgres://arc:arc_local_dev@localhost:5432/arc_treasury';
+const adminUrl = (): string => process.env['DEMO_ADMIN_DATABASE_URL'] ?? 'postgres://arc:arc_local_dev@127.0.0.1:5433/arc_treasury';
 const dbName = (v: string | undefined): string => {
   if (v === undefined || !/^demo_[a-z0-9_]{1,40}$/.test(v)) throw new Error('demo-setup: database name must match demo_[a-z0-9_]+');
   return v;

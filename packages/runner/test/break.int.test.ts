@@ -6,6 +6,7 @@ import {
   adjustmentHash,
   ChainLockedError,
   InvalidSignatureError,
+  LedgerChangedSinceMatchError,
   MainnetRefusedError,
   NotAuthorizedError,
   prepareResolution,
@@ -335,6 +336,56 @@ describe('resolveBreak', () => {
     expect(await count('journal_entries')).toBe(entries);
     expect(await readGate(t.db, chain.cfg(), await chain.client.getBlockNumber())).toEqual({ open: true });
     expect((await reconcile()).status).toBe('MATCH');
+  });
+
+  it('BREAK -> MATCH -> another manual adjustment: attestation is refused (reconcile first), nothing written', async () => {
+    const [a, b] = await populate();
+    const dropTransfers = (e: ChainEventRow[], c: Config): ClassifiedTx => {
+      const out = classifyTransaction(e, c);
+      return { ...out, entries: out.entries.filter((x) => x.entryType !== 'TRANSFER') };
+    };
+    await sync(dropTransfers);
+    const broken = await reconcile();
+    expect(broken.status).toBe('BREAK');
+    const B = await lastCheckpoint();
+    await manualAdjustment({ cls: 'HOLDER_AVAILABLE', wallet: a }, { cls: 'HOLDER_AVAILABLE', wallet: b }, 10n * E6, B, 'operator cure: missing transfer');
+    expect((await reconcile()).status).toBe('MATCH');
+    // A further adjustment after the MATCH: the ledger no longer agrees with the chain, unseen by any reconcile.
+    await manualAdjustment({ cls: 'HOLDER_AVAILABLE', wallet: a }, { cls: 'HOLDER_AVAILABLE', wallet: b }, 1n, B, 'operator slip');
+    const slip = (await t.db.query<{ id: string }>(`SELECT max(entry_id)::text AS id FROM journal_entries WHERE source = 'MANUAL'`)).rows[0]!.id;
+
+    await expect(prepareResolution(deps(), { snapshotId: broken.snapshotId, note: 'cured' })).rejects.toBeInstanceOf(LedgerChangedSinceMatchError);
+    // A signature over the attestation typed data (as it would have been before the slip) is refused too.
+    const { resolutionTypedData } = await import('../src/break.js');
+    const td = resolutionTypedData(chain.cfg(), { snapshotId: broken.snapshotId, note: 'cured', adjustmentHash: ZERO_HASH });
+    const entries = await count('journal_entries');
+    await expect(
+      resolveBreak(deps(), { snapshotId: broken.snapshotId, note: 'cured', signature: await issuer.signTypedData(td) }),
+    ).rejects.toThrow(/reconcile first/);
+    expect(await count('journal_entries')).toBe(entries);
+    expect(await count('recon_resolutions')).toBe(0);
+    expect(await readGate(t.db, chain.cfg(), await chain.client.getBlockNumber())).toEqual({
+      open: false,
+      reason: `unresolved BREAK (id ${broken.snapshotId})`,
+    });
+    // After the next reconcile the slip is a BREAK of its own, resolved by reversal.
+    const again = await reconcile();
+    expect(again.status).toBe('BREAK');
+    const plan = (await prepareResolution(deps(), { snapshotId: again.snapshotId, note: 'reverse' })).plan;
+    expect(plan.mode).toBe('REVERSAL');
+    expect(plan.reversals.map((r) => r.reverses.toString())).toContain(slip);
+  });
+
+  it('gate is CLOSED between simulate-break and the next reconcile (manual entry newer than the last MATCH)', async () => {
+    const [a] = await populate();
+    await sync();
+    expect((await reconcile()).status).toBe('MATCH');
+    const gate = async () => readGate(t.db, chain.cfg(), await chain.client.getBlockNumber());
+    expect(await gate()).toEqual({ open: true });
+    const { entryId } = await simulateBreak(deps(), { holder: a, amount: 1n });
+    expect(await gate()).toEqual({ open: false, reason: `ledger changed since last MATCH (manual entry ${entryId})` });
+    const view = await t.db.query<{ state: string }>('SELECT state FROM settlement_gate WHERE chain_id = $1', [String(chain.chainId)]);
+    expect(view.rows[0]!.state).toBe('CLOSED');
   });
 
   it('BREAK then ERROR: the plan still reverses, the gate stays CLOSED until a MATCH', async () => {

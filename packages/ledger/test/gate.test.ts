@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { CHAIN, freshDb, resolve, snapshot, type TestDb } from './helpers.js';
+import { CHAIN, chainEntry, freshDb, manualEntry, resolve, snapshot, type TestDb } from './helpers.js';
 
 let t: TestDb;
 beforeEach(async () => {
@@ -118,5 +118,65 @@ describe('settlement_gate', () => {
   it('has one row per configured chain', async () => {
     const r = await t.db.query<{ chain_id: string }>('SELECT chain_id FROM settlement_gate ORDER BY chain_id');
     expect(r.rows.map((x) => x.chain_id)).toEqual(['31337', `${CHAIN}`]);
+  });
+});
+
+describe('settlement_gate: ledger writes after the last MATCH', () => {
+  const hw = (id: string | number): object => ({ ledgerHighWater: `${id}` });
+
+  it('a MANUAL entry newer than the latest MATCH high-water mark → CLOSED', async () => {
+    await snapshot(t.db, 'MATCH', CHAIN, hw(0));
+    expect((await gate()).state).toBe('OPEN');
+    await manualEntry(t.db);
+    expect((await gate()).state).toBe('CLOSED');
+  });
+
+  it('a MATCH whose high-water mark covers the MANUAL entry reopens the gate', async () => {
+    const e = await manualEntry(t.db);
+    await snapshot(t.db, 'MATCH', CHAIN, hw(e));
+    expect((await gate()).state).toBe('OPEN');
+    const later = await manualEntry(t.db);
+    expect((await gate()).state).toBe('CLOSED');
+    await snapshot(t.db, 'MATCH', CHAIN, hw(later));
+    expect((await gate()).state).toBe('OPEN');
+  });
+
+  it('a MATCH without the key counts as mark 0: closed if any MANUAL entry exists', async () => {
+    await manualEntry(t.db);
+    await snapshot(t.db, 'MATCH');
+    expect((await gate()).state).toBe('CLOSED');
+  });
+
+  it.each([['"abc"'], ['"-1"'], ['"1e3"'], ['"99999999999999999999999"'], ['5'], ['null']])(
+    'a malformed mark (%s) counts as 0',
+    async (raw) => {
+      await manualEntry(t.db);
+      await t.db.query(
+        `INSERT INTO recon_snapshots (chain_id, block_number, status, checks, rpc_endpoint, run_id)
+         VALUES ($1, 200, 'MATCH', $2, 'http://rpc', 'run-1')`,
+        [CHAIN, `{"ledgerHighWater": ${raw}}`],
+      );
+      expect((await gate()).state).toBe('CLOSED');
+    },
+  );
+
+  it('CHAIN entries after the MATCH do not close the gate', async () => {
+    await snapshot(t.db, 'MATCH', CHAIN, hw(0));
+    await t.db.tx(async (c) => {
+      // an unbalanced entry would fail at commit, so only the entry row is checked here via a rollback
+      await chainEntry(c, { block: 201n });
+      expect((await c.query<{ state: string }>('SELECT state FROM settlement_gate WHERE chain_id = $1', [CHAIN])).rows[0]!.state)
+        .toBe('OPEN');
+      throw new Error('rollback');
+    }).catch((e: unknown) => {
+      if (!(e instanceof Error) || e.message !== 'rollback') throw e;
+    });
+  });
+
+  it('a MANUAL entry on another chain does not close this chain', async () => {
+    await snapshot(t.db, 'MATCH', CHAIN, hw(0));
+    await manualEntry(t.db, 31337n);
+    expect((await gate()).state).toBe('OPEN');
+    expect((await gate(31337n)).state).toBe('CLOSED');
   });
 });

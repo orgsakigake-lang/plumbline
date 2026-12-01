@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { gateDecision, gateLine } from '../src/gate.js';
 
-const base = { unresolvedBreakId: null, head: 120n, maxStalenessBlocks: 100n };
+const base = { unresolvedBreakId: null, manualEntryAfterMatch: null, head: 120n, maxStalenessBlocks: 100n };
 
 describe('gateDecision', () => {
   it('no snapshot: CLOSED, no reconciliation yet', () => {
@@ -22,6 +22,17 @@ describe('gateDecision', () => {
       open: false,
       reason: 'unresolved BREAK (id 4)',
     });
+  });
+  it('latest MATCH but a MANUAL entry is newer than its high-water mark: CLOSED naming the entry', () => {
+    expect(gateDecision({ ...base, manualEntryAfterMatch: 42n, latest: { snapshotId: 5n, status: 'MATCH', block: 60n } })).toEqual({
+      open: false,
+      reason: 'ledger changed since last MATCH (manual entry 42)',
+    });
+  });
+  it('an unresolved BREAK is reported before a newer manual entry', () => {
+    expect(
+      gateDecision({ ...base, unresolvedBreakId: 4n, manualEntryAfterMatch: 42n, latest: { snapshotId: 5n, status: 'MATCH', block: 60n } }),
+    ).toEqual({ open: false, reason: 'unresolved BREAK (id 4)' });
   });
   it('stale when head - last MATCH block > limit; exactly the limit is still OPEN', () => {
     expect(gateDecision({ ...base, latest: { snapshotId: 5n, status: 'MATCH', block: 19n } })).toEqual({

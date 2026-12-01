@@ -47,7 +47,7 @@ const [deployer, adminSafe, issuer, agent, officer] = accounts as [HDAccount, HD
 
 // ---- database -------------------------------------------------------------------------------
 
-export const BASE_URL = process.env['TEST_DATABASE_URL'] ?? 'postgres://arc:arc_local_dev@localhost:5432/arc_treasury';
+export const BASE_URL = process.env['TEST_DATABASE_URL'] ?? 'postgres://arc:arc_local_dev@127.0.0.1:5433/arc_treasury';
 
 async function admin(sql: string): Promise<void> {
   const d = connect(BASE_URL, 'pg');

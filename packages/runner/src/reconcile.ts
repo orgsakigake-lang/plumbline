@@ -105,6 +105,8 @@ export interface LedgerSnapshot {
   settlements: SettlementCheckRow[];
   orphans: OrphanRow[];
   trial: { code: string; net: string }[];
+  /** Max entry_id of the chain visible to this read (decimal string, "0" when none): the ledger high-water mark. */
+  highWater: string;
 }
 
 /** The whole ledger side as of B, in one REPEATABLE READ, READ ONLY transaction (one consistent snapshot). */
@@ -173,7 +175,14 @@ async function readLedger(s: Db, chain: string, B: bigint): Promise<LedgerSnapsh
         ORDER BY a.asset_id`,
       p,
     );
+    // Every entry of the chain this transaction can see, whatever its block: the settlement_gate view
+    // closes on any MANUAL entry newer than the mark the latest MATCH recorded.
+    const hw = await c.query<{ hw: string }>(
+      'SELECT coalesce(max(e.entry_id), 0)::text AS hw FROM public.journal_entries e WHERE e.chain_id = $1',
+      [chain],
+    );
     return {
+      highWater: hw.rows[0]!.hw,
       accounts: bal.rows.map((r) => ({
         cls: r.class,
         asset: r.code,
@@ -468,7 +477,8 @@ export function compareAtBlock(ledger: LedgerSnapshot, onchain: ChainState, hold
 interface Outcome {
   status: 'MATCH' | 'BREAK' | 'ERROR';
   endpoint: string;
-  checks: Checks;
+  /** checks.ledgerHighWater on MATCH and BREAK: the ledger high-water mark of the compared snapshot. */
+  checks: Checks & { ledgerHighWater?: string };
   diffPayload: Record<string, unknown>;
   onchainSupply: bigint | null;
   ledgerSupply: bigint | null;
@@ -568,7 +578,7 @@ async function evaluate(s: Db, deps: ReconDeps, B: bigint, storedHash: Hex): Pro
       return {
         status: r.diffs.length === 0 ? 'MATCH' : 'BREAK',
         endpoint: ep.endpoint,
-        checks: r.checks,
+        checks: { ...r.checks, ledgerHighWater: ledger.highWater },
         diffPayload: { block: dec(B), blockHash: storedHash, diffs: r.diffs },
         onchainSupply: onchain.totalSupply,
         ledgerSupply: r.ledgerSupply,

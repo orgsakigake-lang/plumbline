@@ -50,6 +50,8 @@ const TABLES: [table: string, column: string][] = [
   ['kyc_events', 'country'],
   ['audit_log', 'action'],
   ['chain_config', 'start_block'],
+  ['assets', 'code'],
+  ['ledger_accounts', 'class'],
 ];
 
 describe('immutability', () => {
