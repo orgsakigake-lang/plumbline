@@ -44,6 +44,11 @@ contract TreasuryToken is ERC20, Pausable, ITreasuryToken {
         _;
     }
 
+    modifier onlyTransferAgent() {
+        if (!roles.hasRole(Roles.TRANSFER_AGENT_ROLE, msg.sender)) revert NotTransferAgent();
+        _;
+    }
+
     function decimals() public pure override(ERC20, IERC20Metadata) returns (uint8) {
         return 6;
     }
@@ -131,13 +136,46 @@ contract TreasuryToken is ERC20, Pausable, ITreasuryToken {
         emit TokensUnfrozen(wallet, amount);
     }
 
-    // ---- Task 5
-    function forcedTransfer(address, address, uint256, bytes32) external pure {
-        revert NotImplemented(); // Task 5
+    // ---- transfer-agent powers
+    /// @dev Event order (indexer contract): TokensUnfrozen (if any), Transfer, ForcedTransfer.
+    function forcedTransfer(address from, address to, uint256 amount, bytes32 reasonCode) external onlyTransferAgent {
+        if (!identityRegistry.isVerified(to)) revert NotVerified(to);
+        uint256 balance = balanceOf(from);
+        if (amount > balance) revert InsufficientFreeBalance(from, balance, amount);
+        uint256 free = balance - _frozenTokens[from];
+        if (amount > free) {
+            uint256 shortfall = amount - free;
+            _frozenTokens[from] -= shortfall;
+            emit TokensUnfrozen(from, shortfall);
+        }
+        _update(from, to, amount);
+        emit ForcedTransfer(from, to, amount, reasonCode, msg.sender);
     }
 
-    function recoveryAddress(address, address, bytes32) external pure {
-        revert NotImplemented(); // Task 5
+    /// @dev Event order (indexer contract): TokensUnfrozen (if any), Transfer, RecoverySuccess,
+    /// TokensFrozen on newWallet (if any), AddressFrozen on newWallet (if lostWallet was frozen).
+    /// lostWallet's own address-frozen flag is left untouched.
+    function recoveryAddress(address lostWallet, address newWallet, bytes32 reasonCode) external onlyTransferAgent {
+        if (lostWallet == newWallet) revert SameWallet();
+        if (!identityRegistry.isVerified(newWallet)) revert NotVerified(newWallet);
+        uint256 balance = balanceOf(lostWallet);
+        if (balance == 0) revert NothingToRecover();
+
+        uint256 frozenAmount = _frozenTokens[lostWallet];
+        if (frozenAmount > 0) {
+            _frozenTokens[lostWallet] = 0;
+            emit TokensUnfrozen(lostWallet, frozenAmount);
+        }
+        _update(lostWallet, newWallet, balance);
+        emit RecoverySuccess(lostWallet, newWallet, balance, reasonCode, msg.sender);
+        if (frozenAmount > 0) {
+            _frozenTokens[newWallet] += frozenAmount;
+            emit TokensFrozen(newWallet, frozenAmount);
+        }
+        if (_frozen[lostWallet]) {
+            _frozen[newWallet] = true;
+            emit AddressFrozen(newWallet, true, msg.sender);
+        }
     }
 
     // ---- holder count

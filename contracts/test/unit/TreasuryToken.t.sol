@@ -139,6 +139,47 @@ contract TreasuryTokenTest is BaseTest {
         token.transfer(bob, 10_000_000e6);
     }
 
+    function test_transfer_gatingPrecedence() public {
+        _mint(alice, 100 * ONE);
+        _mint(bob, 10_000_000e6);
+
+        // paused + frozen sender -> EnforcedPause
+        vm.startPrank(officer);
+        token.setAddressFrozen(alice, true);
+        token.pause();
+        vm.stopPrank();
+        vm.prank(alice);
+        vm.expectRevert(Pausable.EnforcedPause.selector);
+        // forge-lint: disable-next-line(erc20-unchecked-transfer)
+        token.transfer(bob, 1);
+
+        // frozen sender + unverified recipient -> AddressIsFrozen(sender)
+        vm.prank(issuer);
+        token.unpause();
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSelector(ITreasuryToken.AddressIsFrozen.selector, alice));
+        // forge-lint: disable-next-line(erc20-unchecked-transfer)
+        token.transfer(carol, 1);
+
+        // unverified recipient + amount above free balance -> NotVerified(recipient)
+        vm.prank(officer);
+        token.setAddressFrozen(alice, false);
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSelector(ITreasuryToken.NotVerified.selector, carol));
+        // forge-lint: disable-next-line(erc20-unchecked-transfer)
+        token.transfer(carol, 101 * ONE);
+
+        // amount above free balance + module rejection -> InsufficientFreeBalance
+        vm.prank(officer);
+        token.freezePartialTokens(alice, 70 * ONE);
+        vm.prank(alice);
+        vm.expectRevert(
+            abi.encodeWithSelector(ITreasuryToken.InsufficientFreeBalance.selector, alice, 30 * ONE, 31 * ONE)
+        );
+        // forge-lint: disable-next-line(erc20-unchecked-transfer)
+        token.transfer(bob, 31 * ONE);
+    }
+
     function test_transferFrom_appliesSameGating() public {
         _mint(alice, 100 * ONE);
         vm.prank(alice);

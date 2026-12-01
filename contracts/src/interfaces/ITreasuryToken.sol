@@ -30,7 +30,8 @@ interface ITreasuryToken is IERC20, IERC20Metadata {
     error ComplianceRejected(bytes32 reason);
     error FreezeExceedsBalance();
     error UnfreezeExceedsFrozen();
-    error NotImplemented();
+    error NothingToRecover();
+    error SameWallet();
 
     function mint(address to, uint256 amount) external; // ISSUER_ADMIN; to must be verified; not when paused
     function burn(address from, uint256 amount) external; // ISSUER_ADMIN; free balance only
