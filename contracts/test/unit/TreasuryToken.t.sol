@@ -54,8 +54,9 @@ contract TreasuryTokenTest is BaseTest {
     }
 
     function test_mint_revertsIfComplianceRejects() public {
+        bytes32 reason = maxBal.REASON();
         vm.prank(issuer);
-        vm.expectRevert(abi.encodeWithSelector(ITreasuryToken.ComplianceRejected.selector, bytes32("MAX_BALANCE")));
+        vm.expectRevert(abi.encodeWithSelector(ITreasuryToken.ComplianceRejected.selector, reason));
         token.mint(alice, 10_000_000e6 + 1);
     }
 
@@ -124,14 +125,16 @@ contract TreasuryTokenTest is BaseTest {
         vm.expectRevert(
             abi.encodeWithSelector(ITreasuryToken.InsufficientFreeBalance.selector, alice, 30 * ONE, 31 * ONE)
         );
-        assertTrue(token.transfer(bob, 31 * ONE));
+        // forge-lint: disable-next-line(erc20-unchecked-transfer)
+        token.transfer(bob, 31 * ONE);
     }
 
     function test_transfer_revertsOnModuleRejection() public {
+        bytes32 reason = maxBal.REASON();
         _mint(alice, 10_000_000e6);
         _mint(bob, 1);
         vm.prank(alice);
-        vm.expectRevert(abi.encodeWithSelector(ITreasuryToken.ComplianceRejected.selector, bytes32("MAX_BALANCE")));
+        vm.expectRevert(abi.encodeWithSelector(ITreasuryToken.ComplianceRejected.selector, reason));
         // forge-lint: disable-next-line(erc20-unchecked-transfer)
         token.transfer(bob, 10_000_000e6);
     }
