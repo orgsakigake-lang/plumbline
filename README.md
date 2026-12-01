@@ -50,7 +50,7 @@ The same sequence runs in CI as `packages/runner/test/e2e/demo.int.test.ts`, whi
 A resolution is an EIP-712 signature (domain `ArcTreasuryLedger`, version `1`, the chain id) over `Resolution(uint256 snapshotId, string note, bytes32 adjustmentHash)`. `adjustmentHash` commits to the exact reversing postings the CLI will write (32 zero bytes if there is nothing to reverse). The signer must hold `ISSUER_ADMIN_ROLE` in the `RoleRegistry` at the latest block. The CLI checks this on-chain before it writes anything.
 
 ```sh
-# 1. Print the typed data for the latest BREAK snapshot. Nothing is written.
+# 1. Print the typed data for the latest unresolved BREAK snapshot. Nothing is written.
 pnpm --silent runner resolve-break --snapshot 42 --note "why this break is resolved" --print-typed-data > resolution.json
 
 # 2. Sign it with the issuer admin key held in a hardware wallet or an encrypted keystore. Never paste a key.
@@ -59,6 +59,8 @@ cast wallet sign --data --from-file resolution.json --ledger                 # o
 # 3. Submit the signature with the same snapshot and note.
 pnpm runner resolve-break --snapshot 42 --note "why this break is resolved" --signature 0x...
 ```
+
+The target is always the latest unresolved `BREAK`, whatever snapshots follow it. If the break was cured without an adjustment (for example by re-indexing) and a `MATCH` followed, the gate reports `unresolved BREAK (id N)`. A resolution with nothing to reverse (`adjustmentHash` = 32 zero bytes) then attests to the cure and opens the gate immediately. Resolving while the latest snapshot is still a `BREAK` keeps the gate closed until the next reconcile returns `MATCH`.
 
 If the ledger changes between steps 1 and 3 (for example, another adjustment is posted), the signature no longer matches, recovers to another address and is rejected. Print the typed data again and re-sign.
 

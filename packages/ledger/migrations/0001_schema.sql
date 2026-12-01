@@ -135,7 +135,7 @@ CREATE TABLE recon_resolutions (
   resolved_by        BYTEA  NOT NULL CHECK (octet_length(resolved_by) = 20),
   note               TEXT   NOT NULL,
   adjusting_entry_id BIGINT REFERENCES journal_entries,
-  adjustment_hash    BYTEA,                     -- keccak256 of the canonical postings of the adjustment, NULL if none
+  adjustment_hash    BYTEA,                     -- keccak256 of the canonical postings of the adjustment, 32 zero bytes if none
   signature          BYTEA  NOT NULL,           -- EIP-712 signature over (chain_id, snapshot_id, note, adjustment_hash)
   recorded_at        TIMESTAMPTZ NOT NULL DEFAULT now()
 );

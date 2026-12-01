@@ -71,7 +71,8 @@ commands:
                        given: it writes a deliberately false entry into the book of record and closes the
                        settlement gate until an ISSUER_ADMIN_ROLE holder signs a resolution.
   resolve-break --snapshot N --note "..." --print-typed-data
-                       print the EIP-712 typed data (JSON) to sign for the latest BREAK; writes nothing
+                       print the EIP-712 typed data (JSON) to sign for the latest unresolved
+                       BREAK (even if a MATCH followed it); writes nothing
   resolve-break --snapshot N --note "..." --signature 0x...
                        verify the signature (signer must hold ISSUER_ADMIN_ROLE on-chain), then post the
                        reversing entries and the resolution in one transaction

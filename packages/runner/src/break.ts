@@ -206,24 +206,28 @@ interface ResolutionPlan {
 const flip = (d: 'DEBIT' | 'CREDIT'): 'DEBIT' | 'CREDIT' => (d === 'DEBIT' ? 'CREDIT' : 'DEBIT');
 
 /**
- * Steps 1-4 of resolve-break, read-only, on the locked connection: the latest snapshot must be a BREAK and
- * be `snapshotId`; every MANUAL ADJUSTMENT that is neither a reversal nor reversed gets one reversing entry
+ * Steps 1-4 of resolve-break, read-only, on the locked connection: the target is the latest BREAK of the
+ * chain whatever snapshots follow it; it must not be resolved yet and must be `snapshotId`; every MANUAL ADJUSTMENT that is neither a reversal nor reversed gets one reversing entry
  * (ascending entry_id); the hash covers the reversing postings of all of them, in creation order.
  */
 async function planResolution(s: Db, cfg: Config, snapshotId: bigint): Promise<ResolutionPlan> {
   const chain = chainKey(cfg);
-  const latest = await s.query<{ snapshot_id: string; status: string }>(
-    'SELECT snapshot_id, status FROM recon_snapshots WHERE chain_id = $1 ORDER BY snapshot_id DESC LIMIT 1',
+  // The latest BREAK of the chain, whatever follows it, and whether a resolution covers it (a resolution
+  // covers its snapshot and every earlier BREAK).
+  const latest = await s.query<{ snapshot_id: string; resolved: boolean }>(
+    `SELECT b.snapshot_id,
+            EXISTS (SELECT 1 FROM recon_resolutions r JOIN recon_snapshots rs ON rs.snapshot_id = r.snapshot_id
+                     WHERE rs.chain_id = b.chain_id AND r.snapshot_id >= b.snapshot_id) AS resolved
+       FROM recon_snapshots b
+      WHERE b.chain_id = $1 AND b.status = 'BREAK'
+      ORDER BY b.snapshot_id DESC LIMIT 1`,
     [chain],
   );
   const l = latest.rows[0];
-  if (l === undefined || l.status !== 'BREAK') {
-    throw new NothingToResolveError(
-      `chain ${cfg.chainId}: ${l === undefined ? 'no reconciliation snapshot yet' : `the latest snapshot (id ${l.snapshot_id}) is ${l.status}, not BREAK`}`,
-    );
-  }
+  if (l === undefined) throw new NothingToResolveError(`chain ${cfg.chainId}: no BREAK snapshot to resolve`);
+  if (l.resolved) throw new NothingToResolveError(`chain ${cfg.chainId}: the latest BREAK (snapshot ${l.snapshot_id}) is already resolved`);
   if (BigInt(l.snapshot_id) !== snapshotId) {
-    throw new StaleSnapshotError(`chain ${cfg.chainId}: snapshot ${dec(snapshotId)} is not the latest snapshot (latest BREAK is ${l.snapshot_id}); review the current break`);
+    throw new StaleSnapshotError(`chain ${cfg.chainId}: snapshot ${dec(snapshotId)} is not the latest unresolved BREAK (that is ${l.snapshot_id}); review the current break`);
   }
   const rows = await s.query<{ entry_id: string; account_id: string; asset_id: number; code: AssetCode; class: AccountClass; wallet: Buffer | null; direction: 'DEBIT' | 'CREDIT'; amount: string }>(
     `SELECT e.entry_id, jp.account_id, jp.asset_id, a.code, la.class::text AS class, la.wallet, jp.direction::text AS direction, jp.amount::text AS amount
@@ -269,7 +273,8 @@ export async function resolutionToSign(deps: BreakDeps, args: { snapshotId: bigi
 }
 
 /**
- * Resolves the latest BREAK: plans the reversal (planResolution), recovers the EIP-712 signer, requires
+ * Resolves the latest unresolved BREAK (a MATCH after it does not matter; the settlement_gate view then
+ * opens as soon as the resolution is written): plans the reversal (planResolution), recovers the EIP-712 signer, requires
  * RoleRegistry.hasRole(ISSUER_ADMIN_ROLE, signer) at the latest block, then in ONE transaction writes the
  * reversing entries (effective at the latest checkpoint block) and the recon_resolutions row. Nothing is
  * written if any step fails.

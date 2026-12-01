@@ -15,6 +15,7 @@ import {
   UnknownHolderError,
   ZERO_HASH,
 } from '../src/break.js';
+import { readGate } from '../src/gate.js';
 import { classifyTransaction } from '../src/classify.js';
 import { runReconcile, runSync, withChainLock, type ChainEventRow, type ClassifiedTx, type ReconResult } from '../src/index.js';
 import { accounts, freshDb, startChain, type TestChain, type TestDb } from './harness.js';
@@ -216,6 +217,65 @@ describe('resolveBreak', () => {
     );
     expect(row.rows[0]!.adjusting_entry_id).toBeNull();
     expect(row.rows[0]!.adjustment_hash.equals(Buffer.alloc(32))).toBe(true);
+  });
+
+  it('a BREAK cured without adjustment and followed by MATCH: gate CLOSED (unresolved BREAK), resolvable with zero adjustments, then OPEN without another reconcile', async () => {
+    const [a] = await populate();
+    await sync();
+    const { entryId, blockNumber } = await simulateBreak(deps(), { holder: a, amount: 1n });
+    const broken = await reconcile();
+    expect(broken.status).toBe('BREAK');
+    // Cure the ledger outside resolve-break: a reversing MANUAL entry written directly.
+    await t.db.tx(async (c) => {
+      const e = await c.query<{ entry_id: string }>(
+        `INSERT INTO journal_entries (chain_id, source, entry_type, block_number, reverses_entry_id, memo)
+         VALUES ($1, 'MANUAL', 'ADJUSTMENT', $2, $3, 'manual cure') RETURNING entry_id`,
+        [String(chain.chainId), blockNumber.toString(), entryId.toString()],
+      );
+      await c.query(
+        `INSERT INTO journal_postings (entry_id, account_id, asset_id, direction, amount)
+         SELECT $1, account_id, asset_id, CASE direction WHEN 'DEBIT' THEN 'CREDIT'::posting_direction ELSE 'DEBIT'::posting_direction END, amount
+           FROM journal_postings WHERE entry_id = $2`,
+        [e.rows[0]!.entry_id, entryId.toString()],
+      );
+    });
+    expect((await reconcile()).status).toBe('MATCH');
+    const gate = async () => readGate(t.db, chain.cfg(), await chain.client.getBlockNumber());
+    expect(await gate()).toEqual({ open: false, reason: `unresolved BREAK (id ${broken.snapshotId})` });
+
+    const td = await resolutionToSign(deps(), { snapshotId: broken.snapshotId, note: 'cured by a direct reversal' });
+    expect(td.message.adjustmentHash).toBe(ZERO_HASH);
+    const entries = await count('journal_entries');
+    const signature = await issuer.signTypedData(td);
+    const out = await resolveBreak(deps(), { snapshotId: broken.snapshotId, note: 'cured by a direct reversal', signature });
+    expect(out.adjustingEntryId).toBeNull();
+    expect(await count('journal_entries')).toBe(entries);
+    const row = await t.db.query<{ adjusting_entry_id: string | null; adjustment_hash: Buffer }>(
+      'SELECT adjusting_entry_id, adjustment_hash FROM recon_resolutions WHERE resolution_id = $1',
+      [out.resolutionId.toString()],
+    );
+    expect(row.rows[0]!.adjusting_entry_id).toBeNull();
+    expect(row.rows[0]!.adjustment_hash.equals(Buffer.alloc(32))).toBe(true);
+    expect(await gate()).toEqual({ open: true });
+
+    // Resolving the same BREAK again: nothing to resolve.
+    await expect(resolutionToSign(deps(), { snapshotId: broken.snapshotId, note: 'again' })).rejects.toBeInstanceOf(NothingToResolveError);
+    await expect(resolveBreak(deps(), { snapshotId: broken.snapshotId, note: 'cured by a direct reversal', signature })).rejects.toBeInstanceOf(NothingToResolveError);
+    expect(await count('recon_resolutions')).toBe(1);
+  });
+
+  it('resolving while the latest snapshot is BREAK leaves the gate CLOSED until the next MATCH; a second resolution of it is refused', async () => {
+    const [a] = await populate();
+    await sync();
+    await simulateBreak(deps(), { holder: a, amount: 1n });
+    const r = await reconcile();
+    const td = await resolutionToSign(deps(), { snapshotId: r.snapshotId, note: 'n' });
+    await resolveBreak(deps(), { snapshotId: r.snapshotId, note: 'n', signature: await issuer.signTypedData(td) });
+    const gate = async () => readGate(t.db, chain.cfg(), await chain.client.getBlockNumber());
+    expect(await gate()).toEqual({ open: false, reason: `latest snapshot is BREAK (id ${r.snapshotId}, block ${r.block})` });
+    await expect(resolutionToSign(deps(), { snapshotId: r.snapshotId, note: 'n' })).rejects.toBeInstanceOf(NothingToResolveError);
+    expect((await reconcile()).status).toBe('MATCH');
+    expect(await gate()).toEqual({ open: true });
   });
 
   it('lock held -> ChainLockedError, nothing written', async () => {
