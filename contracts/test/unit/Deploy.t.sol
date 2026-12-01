@@ -5,6 +5,7 @@ import {Test} from "forge-std/Test.sol";
 import {TimelockController} from "@openzeppelin/contracts/governance/TimelockController.sol";
 import {Deploy} from "../../script/Deploy.s.sol";
 import {Roles} from "../../src/Roles.sol";
+import {AtomicDvPSettlement} from "../../src/AtomicDvPSettlement.sol";
 
 contract DeployTest is Test {
     address internal constant ARC_USDC = 0x3600000000000000000000000000000000000000;
@@ -147,5 +148,95 @@ contract DeployTest is Test {
         vm.fee(0);
         Deploy.Deployed memory d = script.deploy(_params(block.chainid, "tTBILL", 1, makeAddr("whatever")));
         assertEq(address(d.settlement.usdc()), makeAddr("whatever"));
+    }
+
+    // ---- input validation
+
+    function test_deploy_revertsOnZeroAddresses() public {
+        Deploy.Params memory p = _params(block.chainid, "tTBILL", 1 days, makeAddr("usdc"));
+        p.adminSafe = address(0);
+        vm.expectRevert(Deploy.ZeroAddress.selector);
+        script.deploy(p);
+
+        p = _params(block.chainid, "tTBILL", 1 days, makeAddr("usdc"));
+        p.issuerAdmin = address(0);
+        vm.expectRevert(Deploy.ZeroAddress.selector);
+        script.deploy(p);
+
+        p = _params(block.chainid, "tTBILL", 1 days, makeAddr("usdc"));
+        p.transferAgent = address(0);
+        vm.expectRevert(Deploy.ZeroAddress.selector);
+        script.deploy(p);
+
+        p = _params(block.chainid, "tTBILL", 1 days, makeAddr("usdc"));
+        p.complianceOfficer = address(0);
+        vm.expectRevert(Deploy.ZeroAddress.selector);
+        script.deploy(p);
+
+        p = _params(block.chainid, "tTBILL", 1 days, address(0));
+        vm.expectRevert(Deploy.ZeroAddress.selector);
+        script.deploy(p);
+    }
+
+    function test_deploy_revertsWhenAdminTransferDelayExceedsUint48() public {
+        Deploy.Params memory p = _params(block.chainid, "tTBILL", 1 days, makeAddr("usdc"));
+        p.adminTransferDelay = uint256(type(uint48).max) + 1;
+        vm.expectRevert(abi.encodeWithSelector(Deploy.AdminTransferDelayTooLarge.selector, p.adminTransferDelay));
+        script.deploy(p);
+
+        p.adminTransferDelay = type(uint48).max;
+        script.deploy(p);
+    }
+
+    // ---- verify
+
+    function _pendingPath() internal view returns (string memory) {
+        return string.concat("deployments/", vm.toString(block.chainid), ".pending.json");
+    }
+
+    function _finalPath() internal view returns (string memory) {
+        return string.concat("deployments/", vm.toString(block.chainid), ".json");
+    }
+
+    function _cleanup() internal {
+        if (vm.exists(_pendingPath())) vm.removeFile(_pendingPath());
+        if (vm.exists(_finalPath())) vm.removeFile(_finalPath());
+    }
+
+    function test_verify_passesAfterFullDeployAndWritesFinalRecord() public {
+        _cleanup();
+        Deploy.Deployed memory d = script.deploy(_params(block.chainid, "tTBILL", 1 days, makeAddr("usdc")));
+        script.writePending(d, address(script));
+        assertFalse(vm.exists(_finalPath()));
+
+        script.verify();
+
+        assertTrue(vm.exists(_finalPath()));
+        string memory json = vm.readFile(_finalPath());
+        assertEq(vm.parseJsonAddress(json, ".token"), address(d.token));
+        assertEq(vm.parseJsonAddress(json, ".timelock"), d.timelock);
+        assertEq(vm.parseJsonUint(json, ".deploymentBlock"), d.deploymentBlock);
+        _cleanup();
+    }
+
+    function test_verify_revertsWhenAnAddressHasNoCode() public {
+        Deploy.Deployed memory d = script.deploy(_params(block.chainid, "tTBILL", 1 days, makeAddr("usdc")));
+        address ghost = makeAddr("ghost");
+        d.settlement = AtomicDvPSettlement(ghost);
+        vm.expectRevert(abi.encodeWithSelector(Deploy.NoCode.selector, ghost));
+        script.verifyDeployed(d, address(script));
+    }
+
+    function test_verify_revertsWhenDeployerStillHoldsTimelockAdmin() public {
+        Deploy.Deployed memory d = script.deploy(_params(block.chainid, "tTBILL", 1 days, makeAddr("usdc")));
+        // the Admin Safe holds PROPOSER on the timelock: pretending it is the deployer must fail
+        vm.expectRevert(abi.encodeWithSelector(Deploy.DeployerHasRole.selector, safe, d.timelock));
+        script.verifyDeployed(d, safe);
+    }
+
+    function test_verify_revertsWhenDeployerHoldsRoleRegistryRole() public {
+        Deploy.Deployed memory d = script.deploy(_params(block.chainid, "tTBILL", 1 days, makeAddr("usdc")));
+        vm.expectRevert(abi.encodeWithSelector(Deploy.DeployerHasRole.selector, issuerAdmin, address(d.roles)));
+        script.verifyDeployed(d, issuerAdmin);
     }
 }

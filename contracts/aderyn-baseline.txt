@@ -1,30 +1,30 @@
 ## H-1: Arbitrary `from` Passed to `transferFrom`
 1 Found Instances
-- Found in src/TreasuryToken.sol
+- Found in src/TreasuryToken.sol [Line: 77]
 ## H-2: Reentrancy: State change after external call
 5 Found Instances
-- Found in src/TreasuryToken.sol
-- Found in src/TreasuryToken.sol
-- Found in src/modules/JurisdictionModule.sol
-- Found in src/modules/MaxBalanceModule.sol
-- Found in src/modules/MaxHoldersModule.sol
+- Found in src/TreasuryToken.sol [Line: 143]
+- Found in src/TreasuryToken.sol [Line: 161]
+- Found in src/modules/JurisdictionModule.sol [Line: 24]
+- Found in src/modules/MaxBalanceModule.sol [Line: 22]
+- Found in src/modules/MaxHoldersModule.sol [Line: 22]
 ## L-1: Costly operations inside loop
 2 Found Instances
-- Found in src/ModularCompliance.sol
-- Found in src/ModularCompliance.sol
+- Found in src/ModularCompliance.sol [Line: 34]
+- Found in src/ModularCompliance.sol [Line: 48]
 ## L-2: Modifier Invoked Only Once
 2 Found Instances
-- Found in src/AtomicDvPSettlement.sol
-- Found in src/AtomicDvPSettlement.sol
+- Found in src/AtomicDvPSettlement.sol [Line: 38]
+- Found in src/AtomicDvPSettlement.sol [Line: 43]
 ## L-3: Loop Contains `require`/`revert`
 1 Found Instances
-- Found in src/ModularCompliance.sol
+- Found in src/ModularCompliance.sol [Line: 34]
 ## L-4: Unchecked Return
 3 Found Instances
-- Found in src/RoleRegistry.sol
-- Found in src/RoleRegistry.sol
-- Found in src/RoleRegistry.sol
+- Found in src/RoleRegistry.sol [Line: 21]
+- Found in src/RoleRegistry.sol [Line: 22]
+- Found in src/RoleRegistry.sol [Line: 23]
 ## L-5: Unsafe ERC20 Operation
 2 Found Instances
-- Found in src/AtomicDvPSettlement.sol
-- Found in src/TreasuryToken.sol
+- Found in src/AtomicDvPSettlement.sol [Line: 153]
+- Found in src/TreasuryToken.sol [Line: 72]

@@ -68,8 +68,6 @@ contract AtomicDvPSettlement is IAtomicDvPSettlement, EIP712, ReentrancyGuard, P
 
     // ---- settlement
 
-    // Triage SL-06
-    // slither-disable-start timestamp
     function settle(Trade calldata t, bytes calldata sellerSig, bytes calldata buyerSig)
         external
         nonReentrant
@@ -80,8 +78,9 @@ contract AtomicDvPSettlement is IAtomicDvPSettlement, EIP712, ReentrancyGuard, P
         if (t.seller == address(0) || t.buyer == address(0) || t.seller == t.buyer) revert InvalidTrade();
         if (t.tokenAmount == 0 || t.usdcAmount == 0) revert InvalidTrade();
         // Validity window only, never ordering (ADR-002).
-        // forge-lint: disable-next-line(block-timestamp)
-        if (block.timestamp > t.deadline) revert Expired(t.deadline);
+        // Triage SL-06
+        // slither-disable-next-line timestamp
+        if (block.timestamp > t.deadline) revert Expired(t.deadline); // forge-lint: disable-line(block-timestamp)
 
         settlementId = settlementIdOf(t.seller, t.buyer, t.nonce);
         Status s = _status[settlementId];
@@ -96,8 +95,6 @@ contract AtomicDvPSettlement is IAtomicDvPSettlement, EIP712, ReentrancyGuard, P
 
         emit SettlementExecuted(settlementId, t.seller, t.buyer, t.tokenAmount, t.usdcAmount, t.nonce);
     }
-
-    // slither-disable-end timestamp
 
     /// @dev Both legs, then exact balance-delta assertions. Any failure reverts the whole settlement.
     // Triage SL-01, SL-02 in docs/slither-triage.md

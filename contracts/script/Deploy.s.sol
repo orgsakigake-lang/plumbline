@@ -12,6 +12,7 @@ import {AtomicDvPSettlement} from "../src/AtomicDvPSettlement.sol";
 import {JurisdictionModule} from "../src/modules/JurisdictionModule.sol";
 import {MaxHoldersModule} from "../src/modules/MaxHoldersModule.sol";
 import {MaxBalanceModule} from "../src/modules/MaxBalanceModule.sol";
+import {Roles} from "../src/Roles.sol";
 import {IRoleRegistry} from "../src/interfaces/IRoleRegistry.sol";
 import {IIdentityRegistry} from "../src/interfaces/IIdentityRegistry.sol";
 import {IModularCompliance} from "../src/interfaces/IModularCompliance.sol";
@@ -21,6 +22,18 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 /// @notice Unaudited reference deployment. The deployer ends with no role anywhere.
 /// The deployer is whoever creates the contracts: the broadcaster under `forge script --broadcast`,
 /// or this script contract when `deploy` is called directly from a test.
+///
+/// Two steps, so a failed broadcast never leaves a trusted record:
+///  1. `forge script script/Deploy.s.sol --broadcast ...` (`run()`) writes
+///     `deployments/<chainId>.pending.json` (addresses, deployer, simulated block). This file is NOT a
+///     deployment record: forge writes it before any transaction is confirmed.
+///  2. After the broadcast has fully confirmed, run
+///     `forge script script/Deploy.s.sol --sig "verify()" --rpc-url ...` (no broadcast). It checks the live
+///     chain (code at all nine addresses, deployer holds no role, admin wiring, bound compliance) and only
+///     then writes `deployments/<chainId>.json`, the file indexers start from.
+/// After a partial or failed broadcast: do not run `verify()`. Delete the pending file, check the broadcast
+/// receipts (`forge script ... --resume` retries unsent transactions), or redeploy from a fresh nonce;
+/// never hand-write the final file.
 contract Deploy is Script {
     uint256 internal constant ARC_MAINNET = 5042;
     uint256 internal constant ARC_TESTNET = 5042002;
@@ -35,6 +48,14 @@ contract Deploy is Script {
     error BadSymbol();
     error DelayTooShort();
     error CountryOutOfRange(uint256 country);
+    error ZeroAddress();
+    error AdminTransferDelayTooLarge(uint256 delay);
+    error NoCode(address account);
+    error DeployerHasRole(address deployer, address target);
+    error WrongAdmin();
+    error ComplianceNotBound();
+    error WrongModules();
+    error SettlementWrongToken();
 
     struct Params {
         uint256 expectedChainId;
@@ -43,7 +64,7 @@ contract Deploy is Script {
         address transferAgent;
         address complianceOfficer;
         uint256 timelockDelay;
-        uint48 adminTransferDelay;
+        uint256 adminTransferDelay;
         address usdc;
         string tokenName;
         string tokenSymbol;
@@ -66,7 +87,7 @@ contract Deploy is Script {
     }
 
     /// @notice Reads env, deploys under the forge-provided signer (--account / --private-key / --ledger)
-    /// and writes deployments/<chainId>.json. No key is ever read from env here.
+    /// and writes deployments/<chainId>.pending.json. No key is ever read from env here.
     function run() external returns (Deployed memory d) {
         Params memory p;
         p.expectedChainId = vm.envUint("EXPECTED_CHAIN_ID");
@@ -75,7 +96,7 @@ contract Deploy is Script {
         p.transferAgent = vm.envAddress("TRANSFER_AGENT");
         p.complianceOfficer = vm.envAddress("COMPLIANCE_OFFICER");
         p.timelockDelay = vm.envUint("TIMELOCK_DELAY");
-        p.adminTransferDelay = uint48(vm.envUint("ADMIN_TRANSFER_DELAY"));
+        p.adminTransferDelay = vm.envUint("ADMIN_TRANSFER_DELAY");
         p.usdc = vm.envAddress("USDC_ADDRESS");
         p.tokenName = vm.envString("TOKEN_NAME");
         p.tokenSymbol = vm.envString("TOKEN_SYMBOL");
@@ -89,15 +110,79 @@ contract Deploy is Script {
         p.maxBalance = vm.envUint("MAX_BALANCE");
 
         vm.startBroadcast();
+        address deployer = _deployer();
         d = deploy(p);
         vm.stopBroadcast();
 
-        // dry runs must not leave a deployment record behind
-        if (vm.isContext(VmSafe.ForgeContext.ScriptBroadcast)) _write(d);
+        // dry runs leave nothing behind; a broadcast leaves only the pending file (see header)
+        if (vm.isContext(VmSafe.ForgeContext.ScriptBroadcast)) writePending(d, deployer);
+    }
+
+    /// @notice Run after the broadcast has confirmed, without --broadcast, against the live chain.
+    /// Reads the pending file, verifies it and writes deployments/<chainId>.json.
+    function verify() external {
+        string memory pending = vm.readFile(_path(".pending.json"));
+        Deployed memory d;
+        d.timelock = vm.parseJsonAddress(pending, ".timelock");
+        d.roles = RoleRegistry(vm.parseJsonAddress(pending, ".roleRegistry"));
+        d.identityRegistry = IdentityRegistry(vm.parseJsonAddress(pending, ".identityRegistry"));
+        d.compliance = ModularCompliance(vm.parseJsonAddress(pending, ".compliance"));
+        d.token = TreasuryToken(vm.parseJsonAddress(pending, ".token"));
+        d.jurisdictionModule = JurisdictionModule(vm.parseJsonAddress(pending, ".jurisdictionModule"));
+        d.maxHoldersModule = MaxHoldersModule(vm.parseJsonAddress(pending, ".maxHoldersModule"));
+        d.maxBalanceModule = MaxBalanceModule(vm.parseJsonAddress(pending, ".maxBalanceModule"));
+        d.settlement = AtomicDvPSettlement(vm.parseJsonAddress(pending, ".settlement"));
+        d.deploymentBlock = vm.parseJsonUint(pending, ".deploymentBlock");
+        verifyDeployed(d, vm.parseJsonAddress(pending, ".deployer"));
+        _write(d, ".json", address(0));
+    }
+
+    /// @notice Checks the live chain state of a deployment; reverts with a custom error on any mismatch.
+    function verifyDeployed(Deployed memory d, address deployer) public view {
+        address[9] memory all = [
+            d.timelock,
+            address(d.roles),
+            address(d.identityRegistry),
+            address(d.compliance),
+            address(d.token),
+            address(d.jurisdictionModule),
+            address(d.maxHoldersModule),
+            address(d.maxBalanceModule),
+            address(d.settlement)
+        ];
+        for (uint256 i = 0; i < all.length; i++) {
+            if (all[i].code.length == 0) revert NoCode(all[i]);
+        }
+
+        TimelockController tl = TimelockController(payable(d.timelock));
+        bytes32[4] memory tlRoles =
+            [tl.DEFAULT_ADMIN_ROLE(), tl.PROPOSER_ROLE(), tl.EXECUTOR_ROLE(), tl.CANCELLER_ROLE()];
+        for (uint256 i = 0; i < tlRoles.length; i++) {
+            if (tl.hasRole(tlRoles[i], deployer)) revert DeployerHasRole(deployer, d.timelock);
+        }
+        bytes32[4] memory regRoles =
+            [bytes32(0), Roles.ISSUER_ADMIN_ROLE, Roles.TRANSFER_AGENT_ROLE, Roles.COMPLIANCE_OFFICER_ROLE];
+        for (uint256 i = 0; i < regRoles.length; i++) {
+            if (d.roles.hasRole(regRoles[i], deployer)) revert DeployerHasRole(deployer, address(d.roles));
+        }
+
+        if (d.roles.defaultAdmin() != d.timelock) revert WrongAdmin();
+        if (d.compliance.token() != address(d.token)) revert ComplianceNotBound();
+        address[] memory mods = d.compliance.getModules();
+        if (
+            mods.length != 3 || mods[0] != address(d.jurisdictionModule) || mods[1] != address(d.maxHoldersModule)
+                || mods[2] != address(d.maxBalanceModule)
+        ) revert WrongModules();
+        if (address(d.settlement.token()) != address(d.token)) revert SettlementWrongToken();
     }
 
     function deploy(Params memory p) public returns (Deployed memory d) {
         _checkChain(p);
+        if (
+            p.adminSafe == address(0) || p.issuerAdmin == address(0) || p.transferAgent == address(0)
+                || p.complianceOfficer == address(0) || p.usdc == address(0)
+        ) revert ZeroAddress();
+        if (p.adminTransferDelay > type(uint48).max) revert AdminTransferDelayTooLarge(p.adminTransferDelay);
         address deployer = _deployer();
 
         // Deployer is temporary timelock admin only so it can add the canceller, then renounces.
@@ -110,8 +195,9 @@ contract Deploy is Script {
         tl.renounceRole(tl.DEFAULT_ADMIN_ROLE(), deployer);
         d.timelock = address(tl);
 
-        d.roles =
-            new RoleRegistry(p.adminTransferDelay, d.timelock, p.issuerAdmin, p.transferAgent, p.complianceOfficer);
+        d.roles = new RoleRegistry(
+            uint48(p.adminTransferDelay), d.timelock, p.issuerAdmin, p.transferAgent, p.complianceOfficer
+        );
         IRoleRegistry r = IRoleRegistry(address(d.roles));
         d.identityRegistry = new IdentityRegistry(r);
         d.compliance = new ModularCompliance(r);
@@ -160,8 +246,16 @@ contract Deploy is Script {
         return address(this);
     }
 
-    function _write(Deployed memory d) internal {
-        string memory k = "deployment";
+    function writePending(Deployed memory d, address deployer) public {
+        _write(d, ".pending.json", deployer);
+    }
+
+    function _path(string memory suffix) internal view returns (string memory) {
+        return string.concat("deployments/", vm.toString(block.chainid), suffix);
+    }
+
+    function _write(Deployed memory d, string memory suffix, address deployer) internal {
+        string memory k = string.concat("deployment", suffix);
         vm.serializeAddress(k, "timelock", d.timelock);
         vm.serializeAddress(k, "roleRegistry", address(d.roles));
         vm.serializeAddress(k, "identityRegistry", address(d.identityRegistry));
@@ -171,7 +265,8 @@ contract Deploy is Script {
         vm.serializeAddress(k, "maxHoldersModule", address(d.maxHoldersModule));
         vm.serializeAddress(k, "maxBalanceModule", address(d.maxBalanceModule));
         vm.serializeAddress(k, "settlement", address(d.settlement));
+        if (deployer != address(0)) vm.serializeAddress(k, "deployer", deployer);
         string memory json = vm.serializeUint(k, "deploymentBlock", d.deploymentBlock);
-        vm.writeJson(json, string.concat("deployments/", vm.toString(block.chainid), ".json"));
+        vm.writeJson(json, _path(suffix));
     }
 }

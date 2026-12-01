@@ -2,6 +2,7 @@ name: ci
 on:
   push:
   pull_request:
+  workflow_dispatch:
   schedule:
     - cron: "0 3 * * *"
 jobs:
@@ -42,23 +43,36 @@ jobs:
       - uses: foundry-rs/foundry-toolchain@v1
       - uses: astral-sh/setup-uv@v5
       - run: uv tool install slither-analyzer==0.11.6
-      - run: slither . --fail-medium
+      # Default fail-on: any finding fails. Every current finding is fixed or suppressed (docs/slither-triage.md).
+      - run: slither .
   aderyn:
-    if: github.event_name != 'schedule'
+    # Slow source build of a retired tool: pull requests and manual runs only, not every push.
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: contracts
     steps:
       - uses: actions/checkout@v4
       - uses: foundry-rs/foundry-toolchain@v1
-      # Aderyn is retired upstream (release binaries withdrawn), and its source needs nightly rustc.
-      - uses: dtolnay/rust-toolchain@nightly
-      - name: Install Aderyn v0.6.8 from source
-        run: cargo install --git https://github.com/Cyfrin/aderyn --tag aderyn-v0.6.8 aderyn --locked
+      # Aderyn is archived upstream and its release binaries are withdrawn, so it is built from source,
+      # pinned to the commit behind tag aderyn-v0.6.8 with a dated nightly (the source needs #![feature]).
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-11-30
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/aderyn
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: aderyn-a288420403cb1ae5f38ce606c3a6d4e605b9c81d-nightly-2026-11-30
+      - name: Install Aderyn (pinned commit)
+        run: command -v aderyn || cargo install --git https://github.com/Cyfrin/aderyn --rev a288420403cb1ae5f38ce606c3a6d4e605b9c81d aderyn --locked
       - run: aderyn . -o aderyn-report.md
-      # Aderyn has no inline suppression: fail when the finding set differs from the triaged baseline
-      # (docs/slither-triage.md, Aderyn section).
+      # Aderyn has no inline suppression: fail when the finding set (with line numbers) differs from the
+      # triaged baseline (docs/slither-triage.md, Aderyn section).
       - name: Fail on findings not in the triaged baseline
         run: |
           ./aderyn-summary.sh aderyn-report.md > aderyn-current.txt

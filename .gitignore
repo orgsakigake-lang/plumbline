@@ -6,3 +6,4 @@ broadcast
 dist
 .superpowers
 contracts/deployments/31337.json
+contracts/deployments/*.pending.json
