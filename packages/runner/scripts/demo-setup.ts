@@ -4,12 +4,15 @@
  *
  *   create-db <name>   create a database on DEMO_ADMIN_DATABASE_URL's server and apply the migrations
  *   drop-db <name>     drop it
- *   deploy             deploy the stack on RPC_URL (chain CHAIN_ID); print `export KEY=value` lines
+ *   deploy             deploy the stack on RPC_URL (chain CHAIN_ID) with `forge script --broadcast`, then run
+ *                      the second step `forge script --sig "verify()"` and take the addresses from the
+ *                      verified record; print `export KEY=value` lines
  *   seed               register alice and bob, mint 1,000,000 tTBILL to alice, DvP 1,000 tTBILL for 995 USDC
  *
  * Keys: only Anvil's well-known default test accounts (public test mnemonic). Never use them elsewhere.
  */
 import { getAddress, type Address } from 'viem';
+import { bigintToSafeNumber, createVerifiedClient } from '@arc-dvp/core';
 import { connect, migrate } from '@arc-dvp/ledger';
 import { accounts, attachChain, deployStack, MULTICALL3 } from '../test/harness.js';
 
@@ -38,8 +41,15 @@ const [cmd, arg] = process.argv.slice(2);
 const chainId = (): number => {
   const v = env('CHAIN_ID');
   if (!/^[1-9]\d{0,9}$/.test(v)) throw new Error('demo-setup: CHAIN_ID must be a positive integer');
-  return Number(v);
+  return bigintToSafeNumber(BigInt(v));
 };
+/** Asserts that RPC_URL serves CHAIN_ID (eth_chainId) before anything is sent to it; returns both. */
+async function verifiedChain(): Promise<{ rpcUrl: string; id: number }> {
+  const rpcUrl = env('RPC_URL');
+  const id = chainId();
+  await createVerifiedClient(rpcUrl, id);
+  return { rpcUrl, id };
+}
 
 switch (cmd) {
   case 'create-db': {
@@ -60,7 +70,9 @@ switch (cmd) {
     await admin(`DROP DATABASE IF EXISTS ${dbName(arg)} WITH (FORCE)`);
     break;
   case 'deploy': {
-    const d = await deployStack(env('RPC_URL'), chainId());
+    const { rpcUrl, id } = await verifiedChain();
+    const d = await deployStack(rpcUrl, id, { verify: true });
+    console.error(`verify(): deployments/${id}.json written after the live-chain checks passed (removed again: demo chain)`);
     const lines: [string, string][] = [
       ['TOKEN_ADDRESS', d.token],
       ['SETTLEMENT_ADDRESS', d.settlement],
@@ -75,7 +87,8 @@ switch (cmd) {
   }
   case 'seed': {
     const addr = (k: string): Address => getAddress(env(k));
-    const chain = await attachChain(env('RPC_URL'), chainId(), {
+    const { rpcUrl, id } = await verifiedChain();
+    const chain = await attachChain(rpcUrl, id, {
       token: addr('TOKEN_ADDRESS'),
       settlement: addr('SETTLEMENT_ADDRESS'),
       identityRegistry: addr('IDENTITY_REGISTRY_ADDRESS'),

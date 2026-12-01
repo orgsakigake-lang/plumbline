@@ -27,6 +27,20 @@ type Env = Record<string, string | undefined>;
 
 const UINT = /^(0|[1-9]\d*)$/;
 const FORBIDDEN_CHAIN_ID = 1243n;
+const ZERO_ADDRESS: Address = '0x0000000000000000000000000000000000000000';
+
+/** Arc Mainnet and Arc Testnet. */
+export const ARC_CHAIN_IDS: readonly number[] = [5042, 5042002];
+/**
+ * On Arc these are fixed by the chain itself (design spec §2 / ADR-003): the native-transfer log emitter,
+ * the USDC ERC-20 interface and Multicall3. A missing or different value would silently weaken the native
+ * cash check or point the reconciler at the wrong contract, so loadConfig requires exactly these.
+ */
+export const ARC_FIXED_ADDRESSES = {
+  NATIVE_TRANSFER_LOG_ADDRESS: getAddress('0xfffffffffffffffffffffffffffffffffffffffe'),
+  USDC_ADDRESS: getAddress('0x3600000000000000000000000000000000000000'),
+  MULTICALL3_ADDRESS: getAddress('0xcA11bde05977b3631167028862bE2a173976CA11'),
+} as const;
 
 export function loadConfig(env: Env): Config {
   const problems: string[] = [];
@@ -102,6 +116,28 @@ export function loadConfig(env: Env): Config {
 
   let nativeTransferLog: Address | null = null;
   if (raw('NATIVE_TRANSFER_LOG_ADDRESS') !== undefined) nativeTransferLog = addr('NATIVE_TRANSFER_LOG_ADDRESS');
+
+  const contracts: [string, Address][] = [
+    ['TOKEN_ADDRESS', token],
+    ['SETTLEMENT_ADDRESS', settlement],
+    ['IDENTITY_REGISTRY_ADDRESS', identityRegistry],
+    ['ROLE_REGISTRY_ADDRESS', roleRegistry],
+  ];
+  for (const [key, a] of contracts) if (a === ZERO_ADDRESS) bad(key, 'must not be the zero address');
+
+  if (ARC_CHAIN_IDS.includes(chainId)) {
+    const actual: Record<keyof typeof ARC_FIXED_ADDRESSES, Address | null> = {
+      NATIVE_TRANSFER_LOG_ADDRESS: nativeTransferLog,
+      USDC_ADDRESS: usdc,
+      MULTICALL3_ADDRESS: multicall3,
+    };
+    for (const key of Object.keys(ARC_FIXED_ADDRESSES) as (keyof typeof ARC_FIXED_ADDRESSES)[]) {
+      const want = ARC_FIXED_ADDRESSES[key];
+      const got = actual[key];
+      if (got === null) bad(key, `required on Arc (chain ${chainId}): must be ${want}`);
+      else if (got !== '0x' && got !== want) bad(key, `must be ${want} on Arc (chain ${chainId})`);
+    }
+  }
 
   if (problems.length > 0) throw new ConfigError(`invalid configuration: ${problems.join('; ')}`);
 

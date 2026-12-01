@@ -123,4 +123,21 @@ describe('sanitizeError', () => {
     expect(out).not.toContain('hunter2');
     expect(sanitizeError('a string', secrets)).toBe('UnknownError');
   });
+
+  it("lets a Postgres error whose message starts with 'ledger: ' through verbatim (the triggers' own stable text)", () => {
+    const pgErr = Object.assign(new Error('ledger: entry 7 is sealed: postings must be inserted in the transaction that created it'), {
+      code: '23514',
+    });
+    pgErr.name = 'error'; // node-postgres DatabaseError
+    expect(sanitizeError(pgErr, secrets)).toBe(
+      'error code=23514: ledger: entry 7 is sealed: postings must be inserted in the transaction that created it',
+    );
+  });
+
+  it("does not pass through a 'ledger: ' message that is not a Postgres error, and still scrubs secrets", () => {
+    const notPg = Object.assign(new Error('ledger: https://rpc.example/v2/KEY123'), { code: 'ECONNREFUSED' });
+    expect(sanitizeError(notPg, secrets)).toBe('Error code=ECONNREFUSED');
+    const pgWithSecret = Object.assign(new Error('ledger: see postgres://arc:hunter2@db.example:5432/x'), { code: 'P0001' });
+    expect(sanitizeError(pgWithSecret, secrets)).toBe('Error code=P0001: ledger: see <redacted>');
+  });
 });

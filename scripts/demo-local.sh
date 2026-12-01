@@ -76,9 +76,10 @@ RPC_URL="http://127.0.0.1:$PORT"
 for _ in $(seq 1 100); do cast chain-id --rpc-url "$RPC_URL" >/dev/null 2>&1 && break; sleep 0.1; done
 echo "anvil ready at $RPC_URL (chain id $(cast chain-id --rpc-url "$RPC_URL"))"
 
-step "Deploy MockUSDC, Multicall3 and the stack (forge script script/Deploy.s.sol, as the integration tests do)"
+step "Deploy MockUSDC, Multicall3 and the stack (forge script script/Deploy.s.sol --broadcast), then verify() the record"
 echo "\$ (cd contracts && forge build)"
 (cd contracts && forge build >/dev/null)
+echo "\$ (cd contracts && forge script script/Deploy.s.sol --broadcast ... && forge script script/Deploy.s.sol --sig \"verify()\" --rpc-url $RPC_URL)"
 export RPC_URL CHAIN_ID
 DEPLOY_ENV="$(setup deploy)"
 eval "$DEPLOY_ENV"
@@ -97,6 +98,9 @@ runner 0 gate
 
 step "Inject a controlled off-chain discrepancy: 1 base unit of alice's ledger balance to SUSPENSE"
 runner 0 simulate-break --holder "$ALICE" --amount 1
+
+step "Gate: expect CLOSED at once, before any reconcile (a MANUAL entry is newer than the last MATCH)"
+runner 2 gate
 
 step "Index and reconcile: expect BREAK (exit 2) naming alice, ledger one unit below chain"
 runner 2 run

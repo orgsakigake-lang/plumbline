@@ -192,8 +192,11 @@ function clientsOf(rpcUrl: string, chainId: number) {
 /**
  * Deploys Multicall3 (anvil_setCode), MockUSDC and the real Deploy.s.sol stack (`forge script --broadcast`)
  * on a running Anvil node, with the role holders of this harness. Used by startChain() and by the local demo.
+ * With `verify: true` (the demo) it then runs the second deployment step, `forge script --sig "verify()"`
+ * without --broadcast, and reads the addresses from the verified final record `deployments/<id>.json`
+ * instead of the pending file. Both files are removed afterwards.
  */
-export async function deployStack(rpcUrl: string, chainId: number): Promise<Deployment> {
+export async function deployStack(rpcUrl: string, chainId: number, opts: { verify?: boolean } = {}): Promise<Deployment> {
   const { test, wallet, confirm } = clientsOf(rpcUrl, chainId);
   await test.setCode({ address: MULTICALL3, bytecode: (await readFile(new URL('fixtures/multicall3.bytecode.txt', import.meta.url), 'utf8')).trim() as Hex });
 
@@ -223,9 +226,22 @@ export async function deployStack(rpcUrl: string, chainId: number): Promise<Depl
     maxBuffer: 64 * 1024 * 1024,
   });
   const pendingPath = `${CONTRACTS}deployments/${chainId}.pending.json`;
-  const pending = JSON.parse(await readFile(pendingPath, 'utf8')) as Record<string, string | number>;
-  await rm(pendingPath);
-  await rm(`${CONTRACTS}broadcast/Deploy.s.sol/${chainId}`, { recursive: true, force: true });
+  const finalPath = `${CONTRACTS}deployments/${chainId}.json`;
+  let pending: Record<string, string | number>;
+  try {
+    if (opts.verify === true) {
+      await run('forge', ['script', 'script/Deploy.s.sol:Deploy', '--sig', 'verify()', '--rpc-url', rpcUrl], {
+        cwd: CONTRACTS,
+        env: process.env,
+        maxBuffer: 64 * 1024 * 1024,
+      });
+    }
+    pending = JSON.parse(await readFile(opts.verify === true ? finalPath : pendingPath, 'utf8')) as Record<string, string | number>;
+  } finally {
+    await rm(pendingPath, { force: true });
+    await rm(finalPath, { force: true });
+    await rm(`${CONTRACTS}broadcast/Deploy.s.sol/${chainId}`, { recursive: true, force: true });
+  }
   return {
     token: getAddress(String(pending['token'])),
     settlement: getAddress(String(pending['settlement'])),

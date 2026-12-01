@@ -1,4 +1,5 @@
-import type { Config } from '@arc-dvp/core';
+import { redactRpcUrl, type Config } from '@arc-dvp/core';
+import { createWalletClient, http, toEventSelector } from 'viem';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { resolutionToSign } from '../src/break.js';
 import { main } from '../src/cli.js';
@@ -51,16 +52,89 @@ async function cli(argv: string[], env: Record<string, string>) {
 }
 
 describe('CLI main', () => {
-  it('run with no working RPC: exit 3, sanitised message (no keyed URL, no DATABASE_URL), no snapshot written', async () => {
+  it('run with no working RPC before any checkpoint: exit 3, sanitised message, no snapshot (nothing to anchor it to)', async () => {
     const keyed = 'http://127.0.0.1:1/v2/SECRETKEY123';
     const r = await cli(['run'], envOf(chain.cfg({ rpcUrls: [keyed] }), t.url));
     expect(r.code).toBe(3);
     const text = [...r.out, ...r.err].join('\n');
     expect(text).toContain('sync failed: NoWorkingRpcError');
     expect(text).toContain('http://127.0.0.1:1');
+    expect(text).toContain('sync: no indexer checkpoint yet: no ERROR snapshot written (nothing to anchor it to)');
     expect(text).not.toContain('SECRETKEY123');
     expect(text).not.toContain(t.url);
     expect((await t.db.query('SELECT 1 FROM recon_snapshots')).rows).toEqual([]);
+  });
+
+  it('RPC failure during sync after a MATCH: ERROR snapshot at the checkpoint, gate CLOSED; the next good run reopens it', async () => {
+    const env = envOf(chain.cfg(), t.url);
+    expect((await cli(['run'], env)).code).toBe(0);
+    expect((await cli(['gate'], env)).out).toEqual(['gate: OPEN']);
+    const checkpoint = (await t.db.query<{ b: string }>('SELECT max(to_block)::text AS b FROM indexer_checkpoints')).rows[0]!.b;
+
+    const keyed = 'http://127.0.0.1:1/v2/SECRETKEY123';
+    for (const command of ['run', 'sync']) {
+      const r = await cli([command], envOf(chain.cfg({ rpcUrls: [keyed] }), t.url));
+      expect(r.code).toBe(3);
+      expect(r.err.join('\n')).toContain('sync failed: NoWorkingRpcError');
+      expect(r.out.at(-1)).toMatch(new RegExp(`^sync: ERROR snapshot \\d+ at block ${checkpoint} \\(gate CLOSED until the next good run\\)$`));
+      expect([...r.out, ...r.err].join('\n')).not.toContain('SECRETKEY123');
+    }
+    const snaps = await t.db.query<{ snapshot_id: string; status: string; block_number: string; rpc_endpoint: string; checks: unknown; diff_payload: { block: string; check: string; error: { kind: string; message: string } } }>(
+      `SELECT snapshot_id, status::text AS status, block_number::text AS block_number, rpc_endpoint, checks, diff_payload
+         FROM recon_snapshots ORDER BY snapshot_id`,
+    );
+    expect(snaps.rows.map((x) => x.status)).toEqual(['MATCH', 'ERROR', 'ERROR']);
+    const e = snaps.rows[2]!;
+    expect(e.block_number).toBe(checkpoint);
+    expect(e.rpc_endpoint).toBe('<none>');
+    expect(e.checks).toEqual({ sync: { ok: false } });
+    expect(e.diff_payload.block).toBe(checkpoint);
+    expect(e.diff_payload.check).toBe('sync');
+    expect(e.diff_payload.error.kind).toBe('NoWorkingRpcError');
+    expect(JSON.stringify(e.diff_payload)).not.toContain('SECRETKEY123');
+
+    expect(await cli(['gate'], env)).toEqual({
+      code: 2,
+      out: [`gate: CLOSED — latest snapshot is ERROR (id ${e.snapshot_id}, block ${checkpoint})`],
+      err: [],
+    });
+    const good = await cli(['run'], env);
+    expect(good.code).toBe(0);
+    expect(good.out.at(-1)).toMatch(/^reconcile: MATCH at block \d+ \(snapshot 4\)$/);
+    expect((await cli(['gate'], env)).out).toEqual(['gate: OPEN']);
+  });
+
+  it('classifier failure during sync: ERROR snapshot (ClassificationError, redacted endpoint), gate CLOSED; a good run reopens it', async () => {
+    const env = envOf(chain.cfg(), t.url);
+    expect((await cli(['run'], env)).code).toBe(0);
+    const checkpoint = (await t.db.query<{ b: string }>('SELECT max(to_block)::text AS b FROM indexer_checkpoints')).rows[0]!.b;
+    const before = await chain.snapshot();
+
+    // The settlement address now emits SettlementExecuted(0, 0x0, 0x0, 0, 0, 0) with no matching Transfer:
+    // LOG4(offset 0, size 0x60, topic0 = selector, topics 1-3 = 0).
+    const selector = toEventSelector('SettlementExecuted(bytes32,address,address,uint256,uint256,uint256)').slice(2);
+    await chain.test.setCode({ address: chain.addresses.settlement, bytecode: `0x6000600060007f${selector}60606000a400` });
+    const w = createWalletClient({ account: accounts[9]!, transport: http(chain.rpcUrl) });
+    const hash = await w.sendTransaction({ chain: null, to: chain.addresses.settlement, data: '0x' });
+    await chain.client.waitForTransactionReceipt({ hash, pollingInterval: 50 });
+
+    const r = await cli(['run'], env);
+    expect(r.code).toBe(3);
+    expect(r.err.join('\n')).toContain('sync failed: ClassificationError');
+    const e = (await t.db.query<{ snapshot_id: string; status: string; block_number: string; rpc_endpoint: string; diff_payload: { check: string; error: { kind: string; message: string } } }>(
+      `SELECT snapshot_id, status::text AS status, block_number::text AS block_number, rpc_endpoint, diff_payload
+         FROM recon_snapshots ORDER BY snapshot_id DESC LIMIT 1`,
+    )).rows[0]!;
+    expect(e).toMatchObject({ status: 'ERROR', block_number: checkpoint, rpc_endpoint: redactRpcUrl(chain.rpcUrl) });
+    expect(e.diff_payload.check).toBe('sync');
+    expect(e.diff_payload.error.kind).toBe('ClassificationError');
+    expect(e.diff_payload.error.message).toContain('has no matching token Transfer');
+    expect((await cli(['gate'], env)).out).toEqual([`gate: CLOSED — latest snapshot is ERROR (id ${e.snapshot_id}, block ${checkpoint})`]);
+
+    // The fault is cured (here: the offending block never happened); the next good run reopens the gate.
+    await chain.revert(before);
+    expect((await cli(['run'], env)).code).toBe(0);
+    expect((await cli(['gate'], env)).out).toEqual(['gate: OPEN']);
   });
 
   it('run then gate: MATCH exit 0, "gate: OPEN"; lock held: exit 4', async () => {

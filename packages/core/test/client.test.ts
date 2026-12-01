@@ -56,8 +56,10 @@ const base = {
   SETTLEMENT_ADDRESS: `0x${'2'.repeat(40)}`,
   IDENTITY_REGISTRY_ADDRESS: `0x${'3'.repeat(40)}`,
   ROLE_REGISTRY_ADDRESS: `0x${'4'.repeat(40)}`,
-  USDC_ADDRESS: `0x${'5'.repeat(40)}`,
-  MULTICALL3_ADDRESS: `0x${'6'.repeat(40)}`,
+  // Arc's fixed addresses (loadConfig requires them on chain 5042002).
+  USDC_ADDRESS: '0x3600000000000000000000000000000000000000',
+  NATIVE_TRANSFER_LOG_ADDRESS: '0xfffffffffffffffffffffffffffffffffffffffe',
+  MULTICALL3_ADDRESS: '0xcA11bde05977b3631167028862bE2a173976CA11',
 };
 const cfg: Config = loadConfig(base);
 

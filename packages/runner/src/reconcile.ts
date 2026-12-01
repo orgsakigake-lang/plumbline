@@ -477,13 +477,37 @@ export function compareAtBlock(ledger: LedgerSnapshot, onchain: ChainState, hold
 interface Outcome {
   status: 'MATCH' | 'BREAK' | 'ERROR';
   endpoint: string;
-  /** checks.ledgerHighWater on MATCH and BREAK: the ledger high-water mark of the compared snapshot. */
-  checks: Checks & { ledgerHighWater?: string };
+  /**
+   * The eight checks, plus ledgerHighWater on MATCH and BREAK (the ledger high-water mark of the compared
+   * snapshot); for an ERROR recorded outside the reconciler, just {[check]: {ok: false}}.
+   */
+  checks: (Checks & { ledgerHighWater?: string }) | Record<string, { ok: boolean }>;
   diffPayload: Record<string, unknown>;
   onchainSupply: bigint | null;
   ledgerSupply: bigint | null;
   holdersChecked: number;
   warnings: string[];
+}
+
+/** An ERROR outcome anchored at B: the shape every ERROR snapshot has (reconciler or recordErrorSnapshot). */
+function errorOutcome(
+  B: bigint,
+  blockHash: Hex,
+  endpoint: string,
+  error: { kind: string; message: string; attempts?: unknown },
+  extra: Record<string, unknown>,
+  checks: Outcome['checks'],
+): Outcome {
+  return {
+    status: 'ERROR',
+    endpoint,
+    checks,
+    diffPayload: { block: dec(B), blockHash, ...extra, error },
+    onchainSupply: null,
+    ledgerSupply: null,
+    holdersChecked: 0,
+    warnings: [],
+  };
 }
 
 async function buildClients(cfg: Config, notes: string[], attempts: { endpoint: string; kind: string }[]): Promise<ReconEndpoint[]> {
@@ -528,13 +552,7 @@ async function evaluate(s: Db, deps: ReconDeps, B: bigint, storedHash: Hex): Pro
   const notes: string[] = [];
   const attempts: { endpoint: string; kind: string }[] = [];
   const error = (endpoint: string, err: { kind: string; message: string }, extra: Record<string, unknown> = {}): Outcome => ({
-    status: 'ERROR',
-    endpoint,
-    checks: FAILED_CHECKS(),
-    diffPayload: { block: dec(B), blockHash: storedHash, ...extra, error: attempts.length > 0 ? { ...err, attempts } : err },
-    onchainSupply: null,
-    ledgerSupply: null,
-    holdersChecked: 0,
+    ...errorOutcome(B, storedHash, endpoint, attempts.length > 0 ? { ...err, attempts } : err, extra, FAILED_CHECKS()),
     warnings: notes,
   });
 
@@ -592,6 +610,63 @@ async function evaluate(s: Db, deps: ReconDeps, B: bigint, storedHash: Hex): Pro
   return error(last!.endpoint, last!.err);
 }
 
+/** The one INSERT of a recon_snapshots row, shared by the reconciler and recordErrorSnapshot. */
+async function insertSnapshot(
+  s: Db,
+  chain: string,
+  runId: string,
+  B: bigint,
+  blockHash: Buffer,
+  o: Omit<Outcome, 'warnings'>,
+): Promise<bigint> {
+  const ins = await s.query<{ snapshot_id: string }>(
+    `INSERT INTO recon_snapshots (chain_id, block_number, block_hash, status, onchain_total_supply, ledger_total_supply,
+                                  holders_checked, checks, diff_payload, rpc_endpoint, run_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING snapshot_id`,
+    [
+      chain, dec(B), blockHash, o.status,
+      o.onchainSupply === null ? null : dec(o.onchainSupply), o.ledgerSupply === null ? null : dec(o.ledgerSupply),
+      o.holdersChecked, JSON.stringify(o.checks), JSON.stringify(o.diffPayload), o.endpoint, runId,
+    ],
+  );
+  return BigInt(ins.rows[0]!.snapshot_id);
+}
+
+/** The latest checkpoint of the chain (the block every snapshot is anchored to), or undefined. */
+async function latestCheckpoint(s: Db, chain: string): Promise<{ to_block: string; to_block_hash: Buffer } | undefined> {
+  const cp = await s.query<{ to_block: string; to_block_hash: Buffer }>(
+    'SELECT to_block, to_block_hash FROM indexer_checkpoints WHERE chain_id = $1 ORDER BY to_block DESC LIMIT 1',
+    [chain],
+  );
+  return cp.rows[0];
+}
+
+/**
+ * Records an ERROR snapshot for a failure OUTSIDE the reconciler (a failed sync: classifier or decoder fault,
+ * reorg, RPC outage), so the settlement gate closes at once instead of staying OPEN on the previous MATCH
+ * until it goes stale. Taken under the same per-chain run lock as everything else (the failed sync has
+ * released it by the time its error reaches the caller). Anchored at the latest checkpoint block:
+ * diff_payload {block, blockHash, check, error: {kind, message}}, checks {[check]: {ok: false}}.
+ * `error` and `endpoint` MUST already be sanitised / redacted by the caller ('<none>' when no endpoint was
+ * reached). ERROR needs no resolution: the next MATCH reopens the gate. Skipped (nothing written) when
+ * there is no checkpoint yet (nothing to anchor a snapshot to) or the lock is held.
+ */
+export async function recordErrorSnapshot(
+  deps: { db: Db; cfg: Config; runId: string },
+  args: { check: string; error: { kind: string; message: string }; endpoint: string },
+): Promise<ReconResult | ReconSkipped> {
+  const chain = BigInt(deps.cfg.chainId).toString(10);
+  const out = await withChainLock(deps.db, deps.cfg.chainId, async (s): Promise<ReconResult | ReconSkipped> => {
+    const row = await latestCheckpoint(s, chain);
+    if (row === undefined) return { skipped: 'NO_CHECKPOINT' };
+    const B = BigInt(row.to_block);
+    const o = errorOutcome(B, hexOf(row.to_block_hash), args.endpoint, args.error, { check: args.check }, { [args.check]: { ok: false } });
+    const snapshotId = await insertSnapshot(s, chain, deps.runId, B, row.to_block_hash, o);
+    return { snapshotId, status: 'ERROR', block: B, warnings: [] };
+  });
+  return out.locked ? out.result : { skipped: 'LOCKED' };
+}
+
 /**
  * Point-in-time reconciliation (ADR-006) at B = the latest checkpoint's to_block, under the per-chain run
  * lock. Writes exactly one recon_snapshots row: MATCH only when every check ran and found no difference;
@@ -603,25 +678,12 @@ export async function runReconcile(deps: ReconDeps): Promise<ReconResult | Recon
   const { cfg, runId } = deps;
   const chain = BigInt(cfg.chainId).toString(10);
   const out = await withChainLock(deps.db, cfg.chainId, async (s): Promise<ReconResult | ReconSkipped> => {
-    const cp = await s.query<{ to_block: string; to_block_hash: Buffer }>(
-      'SELECT to_block, to_block_hash FROM indexer_checkpoints WHERE chain_id = $1 ORDER BY to_block DESC LIMIT 1',
-      [chain],
-    );
-    const row = cp.rows[0];
+    const row = await latestCheckpoint(s, chain);
     if (row === undefined) return { skipped: 'NO_CHECKPOINT' };
     const B = BigInt(row.to_block);
     const o = await evaluate(s, deps, B, hexOf(row.to_block_hash));
-    const ins = await s.query<{ snapshot_id: string }>(
-      `INSERT INTO recon_snapshots (chain_id, block_number, block_hash, status, onchain_total_supply, ledger_total_supply,
-                                    holders_checked, checks, diff_payload, rpc_endpoint, run_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING snapshot_id`,
-      [
-        chain, dec(B), row.to_block_hash, o.status,
-        o.onchainSupply === null ? null : dec(o.onchainSupply), o.ledgerSupply === null ? null : dec(o.ledgerSupply),
-        o.holdersChecked, JSON.stringify(o.checks), JSON.stringify(o.diffPayload), o.endpoint, runId,
-      ],
-    );
-    return { snapshotId: BigInt(ins.rows[0]!.snapshot_id), status: o.status, block: B, warnings: o.warnings };
+    const snapshotId = await insertSnapshot(s, chain, runId, B, row.to_block_hash, o);
+    return { snapshotId, status: o.status, block: B, warnings: o.warnings };
   });
   return out.locked ? out.result : { skipped: 'LOCKED' };
 }

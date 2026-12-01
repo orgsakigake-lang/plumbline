@@ -5,7 +5,7 @@ import { ConfigError, loadConfig } from '../src/index.js';
 const A = (n: number) => `0x${n.toString(16).padStart(40, '0')}`;
 const CHECKSUMMED = getAddress(A(0xabc));
 const good: Record<string, string> = {
-  CHAIN_ID: '5042002',
+  CHAIN_ID: '31337',
   RPC_URLS: 'https://a.example, http://b.example:8545',
   FINALITY_DEPTH: '12',
   START_BLOCK: '0',
@@ -33,10 +33,56 @@ function message(env: Record<string, string | undefined>): string {
   throw new Error('expected ConfigError');
 }
 
+const ARC_NATIVE = '0xfffffffffffffffffffffffffffffffffffffffe';
+const ARC_USDC = '0x3600000000000000000000000000000000000000';
+const ARC_MULTICALL3 = '0xcA11bde05977b3631167028862bE2a173976CA11';
+const arc = (chainId: string): Record<string, string> => ({
+  ...good,
+  CHAIN_ID: chainId,
+  NATIVE_TRANSFER_LOG_ADDRESS: ARC_NATIVE,
+  USDC_ADDRESS: ARC_USDC,
+  MULTICALL3_ADDRESS: ARC_MULTICALL3,
+});
+
+describe('loadConfig on Arc (chain ids 5042, 5042002)', () => {
+  it.each(['5042', '5042002'])('chain %s accepts the canonical native emitter, USDC and Multicall3', (id) => {
+    const c = loadConfig(arc(id));
+    expect(c.nativeTransferLog).toBe(getAddress(ARC_NATIVE));
+    expect(c.usdc).toBe(getAddress(ARC_USDC));
+    expect(c.multicall3).toBe(getAddress(ARC_MULTICALL3));
+  });
+  it.each(['5042', '5042002'])('chain %s requires NATIVE_TRANSFER_LOG_ADDRESS (unset or empty is rejected)', (id) => {
+    expect(message({ ...arc(id), NATIVE_TRANSFER_LOG_ADDRESS: undefined })).toContain(
+      `NATIVE_TRANSFER_LOG_ADDRESS: required on Arc (chain ${id}): must be ${getAddress(ARC_NATIVE)}`,
+    );
+    expect(message({ ...arc(id), NATIVE_TRANSFER_LOG_ADDRESS: '' })).toContain('NATIVE_TRANSFER_LOG_ADDRESS: required on Arc');
+  });
+  it.each([
+    ['NATIVE_TRANSFER_LOG_ADDRESS', A(7)],
+    ['USDC_ADDRESS', A(7)],
+    ['MULTICALL3_ADDRESS', A(7)],
+  ])('rejects a non-canonical %s on Arc', (key, value) => {
+    expect(message({ ...arc('5042002'), [key]: value })).toContain(`${key}: must be `);
+  });
+  it('off Arc, the native emitter stays optional and any USDC / Multicall3 is accepted', () => {
+    expect(loadConfig({ ...good, NATIVE_TRANSFER_LOG_ADDRESS: undefined }).nativeTransferLog).toBeNull();
+  });
+});
+
+describe('loadConfig: zero addresses', () => {
+  it.each(['TOKEN_ADDRESS', 'SETTLEMENT_ADDRESS', 'IDENTITY_REGISTRY_ADDRESS', 'ROLE_REGISTRY_ADDRESS'])(
+    'rejects the zero address for %s on every chain',
+    (key) => {
+      expect(message({ ...good, [key]: A(0) })).toContain(`${key}: must not be the zero address`);
+      expect(message({ ...arc('5042002'), [key]: A(0) })).toContain(`${key}: must not be the zero address`);
+    },
+  );
+});
+
 describe('loadConfig', () => {
   it('parses a good env exactly', () => {
     const c = loadConfig(good);
-    expect(c.chainId).toBe(5042002);
+    expect(c.chainId).toBe(31337);
     expect(c.rpcUrls).toEqual(['https://a.example', 'http://b.example:8545']);
     expect(c.finalityDepth).toBe(12n);
     expect(c.startBlock).toBe(0n);

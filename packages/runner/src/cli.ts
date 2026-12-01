@@ -16,6 +16,7 @@ import {
   NoWorkingRpcError,
   NUMERIC_38_MAX,
   parseBaseUnits,
+  redactRpcUrl,
   type Config,
 } from '@arc-dvp/core';
 import { connect, type Db } from '@arc-dvp/ledger';
@@ -38,7 +39,7 @@ import {
 } from './break.js';
 import { gateLine, readGate } from './gate.js';
 import { ConfigMismatchError, ReorgDetectedError, RpcResponseError, runSync } from './indexer.js';
-import { runReconcile, type ReconResult, type ReconSkipped } from './reconcile.js';
+import { recordErrorSnapshot, runReconcile, type ReconResult, type ReconSkipped } from './reconcile.js';
 import { ClassificationError, PendingLogError, RemovedLogError, UnknownEventError } from './types.js';
 
 export class UsageError extends Error {
@@ -62,9 +63,10 @@ Configuration comes from the environment (see README.md): CHAIN_ID, RPC_URLS, DA
 contract addresses, START_BLOCK, FINALITY_DEPTH, LOG_RANGE_SIZE, MAX_STALENESS_BLOCKS.
 
 commands:
-  sync                 index new blocks into the ledger
+  sync                 index new blocks into the ledger (a failure records an ERROR snapshot, as in run)
   reconcile            compare chain and ledger at the latest checkpoint; writes one snapshot
-  run                  sync, then reconcile (a sync failure exits 3 and writes no snapshot)
+  run                  sync, then reconcile (a sync failure exits 3 after recording an ERROR snapshot at
+                       the latest checkpoint, which closes the gate until the next good run)
   gate                 print "gate: OPEN" or "gate: CLOSED — <reason>" (includes the staleness check)
   simulate-break --holder 0x... [--amount N] [--i-understand-this-is-mainnet]
                        post a MANUAL adjustment moving N (default 1) tTBILL base units from the holder's
@@ -177,7 +179,18 @@ const OWN_ERRORS = [
   ClassificationError, PendingLogError, RemovedLogError, UnknownEventError,
 ];
 
-/** Pure: a printable description of an error. Own messages are kept; foreign ones become name + code. Secrets are scrubbed. */
+/** A Postgres error (5-character SQLSTATE) raised by one of the ledger's own triggers ("ledger: ..." messages). */
+function isLedgerDbError(err: unknown): err is Error & { code: string } {
+  if (!(err instanceof Error)) return false;
+  const code = (err as { code?: unknown }).code;
+  return typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code) && err.message.startsWith('ledger: ');
+}
+
+/**
+ * Pure: a printable description of an error. Own messages are kept; a Postgres error raised by the ledger's
+ * triggers keeps its "ledger: ..." message (stable text the migrations write, no secrets); foreign ones
+ * become name + code. Secrets are scrubbed in every case.
+ */
 export function sanitizeError(err: unknown, secrets: string[]): string {
   let text: string;
   if (err instanceof Error && OWN_ERRORS.some((C) => err instanceof C)) {
@@ -186,7 +199,7 @@ export function sanitizeError(err: unknown, secrets: string[]): string {
     const name = err instanceof Error && /^[A-Za-z0-9_]{1,64}$/.test(err.name) ? err.name : 'UnknownError';
     const code = (err as { code?: unknown } | null)?.code;
     const codeText = typeof code === 'string' && /^[A-Za-z0-9_-]{1,16}$/.test(code) ? ` code=${code}` : typeof code === 'number' && `${code}`.length <= 12 ? ` code=${code}` : '';
-    text = `${name}${codeText}`;
+    text = isLedgerDbError(err) ? `${name}${codeText}: ${err.message}` : `${name}${codeText}`;
   }
   for (const s of secrets) if (s !== '') text = text.split(s).join('<redacted>');
   return text;
@@ -212,8 +225,10 @@ interface Ctx {
 }
 
 async function doSync(ctx: Ctx): Promise<number> {
+  let endpoint = '<none>';
   try {
-    const { client } = await firstWorkingClient(ctx.cfg);
+    const { client, url } = await firstWorkingClient(ctx.cfg);
+    endpoint = redactRpcUrl(url);
     const r = await runSync({ db: ctx.db, client, cfg: ctx.cfg, runId: ctx.runId });
     if (r.skipped === 'LOCKED') {
       ctx.io.err(`sync: ${new ChainLockedError(ctx.cfg.chainId).message}`);
@@ -223,9 +238,33 @@ async function doSync(ctx: Ctx): Promise<number> {
     else ctx.io.out(`sync: indexed blocks ${r.fromBlock!.toString(10)}..${r.toBlock!.toString(10)} in ${r.batches} batch(es), ${r.entriesWritten} journal entries`);
     return EXIT.OK;
   } catch (err) {
-    ctx.io.err(`sync failed: ${sanitizeError(err, ctx.secrets)}`);
+    const message = sanitizeError(err, ctx.secrets);
+    ctx.io.err(`sync failed: ${message}`);
+    await recordSyncFailure(ctx, err, message, endpoint);
     return EXIT.ERROR;
   }
+}
+
+/**
+ * A failed sync closes the gate: an ERROR snapshot at the latest checkpoint (recordErrorSnapshot, under the
+ * chain lock the failed sync has already released). Best effort on top of exit 3: a failure to record is
+ * reported, never hidden, and the exit code stays 3.
+ */
+async function recordSyncFailure(ctx: Ctx, err: unknown, message: string, endpoint: string): Promise<void> {
+  const kind = err instanceof Error && /^[A-Za-z0-9_]{1,64}$/.test(err.name) ? err.name : 'UnknownError';
+  let r: ReconResult | ReconSkipped;
+  try {
+    r = await recordErrorSnapshot({ db: ctx.db, cfg: ctx.cfg, runId: ctx.runId }, { check: 'sync', error: { kind, message }, endpoint });
+  } catch (recordErr) {
+    ctx.io.err(`sync: could not record an ERROR snapshot: ${sanitizeError(recordErr, ctx.secrets)}`);
+    return;
+  }
+  if ('skipped' in r) {
+    if (r.skipped === 'NO_CHECKPOINT') ctx.io.out('sync: no indexer checkpoint yet: no ERROR snapshot written (nothing to anchor it to)');
+    else ctx.io.err(`sync: could not record an ERROR snapshot: ${new ChainLockedError(ctx.cfg.chainId).message}`);
+    return;
+  }
+  ctx.io.out(`sync: ERROR snapshot ${r.snapshotId.toString(10)} at block ${r.block.toString(10)} (gate CLOSED until the next good run)`);
 }
 
 interface Diff {
