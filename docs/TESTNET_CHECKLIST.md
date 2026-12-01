@@ -97,6 +97,26 @@ pnpm -F @arc-dvp/runner exec tsx --input-type=module -e "import { connect, migra
 Success: prints `migrations applied`. In the Neon SQL editor, `select version from schema_migrations order by 1;` lists the migration files in `packages/ledger/migrations`.
 If it fails: a connection error with `-pooler` in the host means you copied the pooled string; copy the direct one. `ECONNREFUSED`/timeout: check the project is not suspended and the string is complete (it ends with `?sslmode=require`).
 
+## 5a. Create the application login (`ledger_app`) and use it for everything but migrations
+
+The connection string from step 5 is the database **owner**. Use it only for migrations (step 5). The runner (the workflow and every local run) connects as a separate login that holds only the `ledger_app` role the migrations created: SELECT and INSERT on the financial tables, nothing else. It cannot UPDATE, DELETE or TRUNCATE them, and it cannot disable the triggers.
+
+```sh
+openssl rand -hex 24          # a password for the login; copy it into the SQL below and into the URL, nowhere else
+```
+
+In the Neon SQL editor (connected as the owner, on the database from step 5):
+
+```sql
+CREATE ROLE arc_runner LOGIN PASSWORD '<the password>';
+GRANT ledger_app TO arc_runner;
+```
+
+Build the runner's connection string from the **direct** string of step 5 by replacing the user and password with `arc_runner` and the new password (same host, database and `?sslmode=require`). That string is the one you paste in step 9 (`DATABASE_URL` secret) and in steps 14 and 18 (local runs).
+
+Success: in the SQL editor, `select pg_has_role('arc_runner', 'ledger_app', 'member');` returns `true`.
+If it fails: `permission denied to create role` means you are not connected as the project owner. If the runner later reports `permission denied for table ...`, the grant is missing: re-run the `GRANT`.
+
 ## 6. Deploy the contracts
 
 ```sh
@@ -125,8 +145,8 @@ cat deployments/5042002.json
 cd ..
 ```
 
-Success: the script exits 0 and `contracts/deployments/5042002.json` exists with `timelock`, `roleRegistry`, `identityRegistry`, `compliance`, `token`, `jurisdictionModule`, `maxHoldersModule`, `maxBalanceModule`, `settlement` and `deploymentBlock`. It checked code at all nine addresses, that the deployer holds no role anywhere, the admin wiring, the bound compliance modules and the settlement's token.
-If it fails: a custom error (`NoCode`, `DeployerHasRole`, `WrongAdmin`, `ComplianceNotBound`, `WrongModules`, `SettlementWrongToken`) means the deployment is wrong. Do not write the file by hand; redeploy (step 6). The final file contains only public addresses and may be committed (`git add contracts/deployments/5042002.json`).
+Success: the script exits 0 and `contracts/deployments/5042002.json` exists with `timelock`, `roleRegistry`, `identityRegistry`, `compliance`, `token`, `jurisdictionModule`, `maxHoldersModule`, `maxBalanceModule`, `settlement`, `usdc` and `deploymentBlock`. It checked that the recorded deployer is not the zero address, code at all nine addresses, that the token, identity registry and settlement point at the recorded siblings and role registry, that the settlement's USDC is the recorded one (and Arc's `0x3600…0000`), that the deployer holds no role anywhere, the admin wiring, the bound compliance modules and the settlement's token.
+If it fails: a custom error (`ZeroDeployer`, `NoCode`, `WrongWiring`, `WrongUsdc`, `SettlementWrongUsdc`, `DeployerHasRole`, `WrongAdmin`, `ComplianceNotBound`, `WrongModules`, `SettlementWrongToken`) means the deployment is wrong. Do not write the file by hand; redeploy (step 6). The final file contains only public addresses and may be committed (`git add contracts/deployments/5042002.json`).
 
 Export what the next steps need:
 
@@ -162,7 +182,7 @@ The workflow `.github/workflows/sync-reconcile.yml` reads exactly these names:
 
 | Name | Kind | Value | Where it comes from |
 |---|---|---|---|
-| `DATABASE_URL` | secret | Neon **direct** connection string | Neon console (step 5) |
+| `DATABASE_URL` | secret | Neon **direct** connection string of the `arc_runner` login (**not** the owner) | step 5a |
 | `CHAIN_ID` | variable | `5042002` | fixed |
 | `RPC_URLS` | variable | `https://rpc.testnet.arc.io` | fixed (if you ever use a keyed URL, set a **secret** `RPC_URLS` instead; the secret wins) |
 | `TOKEN_ADDRESS` | variable | `token` | `contracts/deployments/5042002.json` |
@@ -180,7 +200,7 @@ The workflow `.github/workflows/sync-reconcile.yml` reads exactly these names:
 The workflow sets `DB_DRIVER=neon` itself.
 
 ```sh
-gh secret set DATABASE_URL                         # prompts for the value (hidden); paste the direct string
+gh secret set DATABASE_URL                         # prompts for the value (hidden); paste the arc_runner direct string (step 5a)
 gh variable set CHAIN_ID --body 5042002
 gh variable set RPC_URLS --body https://rpc.testnet.arc.io
 gh variable set TOKEN_ADDRESS --body "$TOKEN_ADDRESS"
@@ -197,7 +217,7 @@ gh variable set MAX_STALENESS_BLOCKS --body 20000
 ```
 
 Success: `gh variable list` shows the 13 variables and `gh secret list` shows `DATABASE_URL`.
-If it fails: `gh` needs the `repo` scope (`gh auth refresh -s repo`). A mistyped address is caught by the runner's config validation on the first run (it names the key, never the value of `DATABASE_URL`).
+If it fails: `gh` needs the `repo` scope (`gh auth refresh -s repo`). A mistyped address is caught by the runner's config validation on the first run (it names the key, never the value of `DATABASE_URL`). On Arc the runner refuses to start unless `USDC_ADDRESS`, `NATIVE_TRANSFER_LOG_ADDRESS` and `MULTICALL3_ADDRESS` are exactly the fixed values above, and it rejects the zero address for the four contract addresses.
 
 ## 10. Register the two investors (compliance officer)
 
@@ -291,7 +311,7 @@ If it fails: `InvalidSignature(addr)` names the party whose signature does not r
 ## 14. Run the indexer and reconciler locally against testnet first
 
 ```sh
-read -rs DATABASE_URL && export DATABASE_URL        # skip if still exported from step 5
+read -rs DATABASE_URL && export DATABASE_URL        # paste the arc_runner string from step 5a (NOT the owner string of step 5)
 export DB_DRIVER=neon CHAIN_ID=5042002 RPC_URLS=https://rpc.testnet.arc.io
 export USDC_ADDRESS=0x3600000000000000000000000000000000000000 NATIVE_TRANSFER_LOG_ADDRESS=0xfffffffffffffffffffffffffffffffffffffffe
 export MULTICALL3_ADDRESS=0xcA11bde05977b3631167028862bE2a173976CA11
@@ -303,7 +323,7 @@ pnpm runner gate
 (`TOKEN_ADDRESS`, `SETTLEMENT_ADDRESS`, `IDENTITY_REGISTRY_ADDRESS`, `ROLE_REGISTRY_ADDRESS` and `START_BLOCK` are still exported from step 7; re-run that block in a new shell.)
 
 Success: `run` prints `reconcile: MATCH at block <B> (snapshot <id>)` and exits 0; `gate` prints `gate: OPEN` and exits 0. **Note block `<B>` and the snapshot id.**
-If it fails: exit 1 with `invalid configuration: KEY: …` names a missing or malformed variable. Exit 3 (`ERROR`) is a sync or RPC failure and writes no snapshot: re-run; if it persists check `RPC_URLS`. Exit 2 (`BREAK`) on a fresh deployment is a real finding: do not edit the database; capture the output and stop. Exit 4 means another run holds the chain lock: wait and re-run.
+If it fails: exit 1 with `invalid configuration: KEY: …` names a missing or malformed variable. Exit 3 (`ERROR`) is a sync or RPC failure: once a checkpoint exists it records an `ERROR` snapshot at the latest checkpoint block, which closes the gate until the next good run (before the first checkpoint it says there is nothing to anchor one to). Re-run; if it persists check `RPC_URLS`, and if the output names a `ClassificationError` or `UnknownEventError` the indexer has halted on a transaction it cannot book: capture the output and stop (the fix is in code, the ledger is append-only). Exit 2 (`BREAK`) on a fresh deployment is a real finding: do not edit the database; capture the output and stop. Exit 4 means another run holds the chain lock: wait and re-run.
 With `FINALITY_DEPTH=2` the very latest blocks are not indexed yet: if you just ran step 13, wait a few seconds and run again so the settlement is included before reading the result.
 
 ## 15. Check the ledger from Neon (optional)
@@ -336,10 +356,11 @@ If it fails: open the failing step's log (it prints only sanitised, line-oriente
 
 ## 18. The public demo on testnet: `simulate-break` and `resolve-break`
 
-`simulate-break` posts a deliberately false, balanced `MANUAL` adjustment into the ledger (1 base unit of alice's tTBILL to `SUSPENSE`); the next reconcile must `BREAK` and close the gate; only an `ISSUER_ADMIN_ROLE` holder's signature reopens it. Use the shell from step 14.
+`simulate-break` posts a deliberately false, balanced `MANUAL` adjustment into the ledger (1 base unit of alice's tTBILL to `SUSPENSE`); the gate closes at once (a `MANUAL` entry is newer than the last `MATCH`), the next reconcile must `BREAK`; only an `ISSUER_ADMIN_ROLE` holder's signature reopens it. Use the shell from step 14.
 
 ```sh
 pnpm runner simulate-break --holder "$ALICE" --amount 1
+pnpm runner gate                 # expect: gate: CLOSED — ledger changed since last MATCH (manual entry <id>) (exit code 2)
 pnpm runner run                  # expect: reconcile: BREAK ... (exit code 2)
 pnpm runner gate                 # expect: gate: CLOSED ... (exit code 2)
 ```
@@ -369,7 +390,7 @@ If it fails: a signature that recovers to an address without `ISSUER_ADMIN_ROLE`
 
 ## 19. The signing probe (one 1-wei transfer)
 
-The read-only probe has already been run and its results are committed (spec §2 and `packages/runner/test/fixtures/arc-testnet-*.json`). The signing probe sends **one** native transfer of 1 wei (10^-18 USDC) and prints `eth_getBalance` and `balanceOf` for both parties before and after: this settles how a sub-micro-USDC balance change appears through the 6-decimal interface (a third party's 1-wei transfer was already seen to emit a `0xffff…fffe` log of value 1; spec §2).
+The read-only probe has already been run and its results are committed (spec §2 and `packages/runner/test/fixtures/arc-testnet-*.json`). The signing probe sends **one** native transfer of 1 wei (10^-18 USDC) and prints `eth_getBalance` and `balanceOf` for both parties before and after: this settles how a sub-micro-USDC balance change appears through the 6-decimal interface. (A third party's 1-wei transfer was observed in the read-only probe's stdout to emit a `0xffff…fffe` log of value 1; that observation is not recorded in the fixture, so it is not evidence yet: spec §2.)
 
 Use a throwaway account that holds only a little faucet USDC, never one of the role keys:
 
