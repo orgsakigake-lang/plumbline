@@ -68,6 +68,8 @@ contract AtomicDvPSettlement is IAtomicDvPSettlement, EIP712, ReentrancyGuard, P
 
     // ---- settlement
 
+    // Triage SL-06
+    // slither-disable-start timestamp
     function settle(Trade calldata t, bytes calldata sellerSig, bytes calldata buyerSig)
         external
         nonReentrant
@@ -95,7 +97,11 @@ contract AtomicDvPSettlement is IAtomicDvPSettlement, EIP712, ReentrancyGuard, P
         emit SettlementExecuted(settlementId, t.seller, t.buyer, t.tokenAmount, t.usdcAmount, t.nonce);
     }
 
+    // slither-disable-end timestamp
+
     /// @dev Both legs, then exact balance-delta assertions. Any failure reverts the whole settlement.
+    // Triage SL-01, SL-02 in docs/slither-triage.md
+    // slither-disable-start reentrancy-balance,arbitrary-send-erc20
     function _swap(Trade calldata t) private {
         uint256 sellerUsdc = usdc.balanceOf(t.seller);
         uint256 buyerToken = token.balanceOf(t.buyer);
@@ -112,6 +118,7 @@ contract AtomicDvPSettlement is IAtomicDvPSettlement, EIP712, ReentrancyGuard, P
                 || usdc.balanceOf(address(this)) != ownUsdc
         ) revert DeltaMismatch();
     }
+    // slither-disable-end reentrancy-balance,arbitrary-send-erc20
 
     function cancel(Trade calldata t) external {
         if (msg.sender != t.seller && msg.sender != t.buyer) revert NotParty();
@@ -132,10 +139,12 @@ contract AtomicDvPSettlement is IAtomicDvPSettlement, EIP712, ReentrancyGuard, P
         _unpause();
     }
 
+    // Triage SL-07
+    // slither-disable-start reentrancy-events
     /// @notice Removes donated balances. The contract never holds funds in normal operation.
     function sweep(address asset, address to) external onlyIssuerAdmin {
         if (to == address(0)) revert ZeroRecipient();
-        uint256 amount;
+        uint256 amount = 0;
         if (asset == address(0)) {
             amount = address(this).balance;
             Address.sendValue(payable(to), amount);
@@ -150,4 +159,5 @@ contract AtomicDvPSettlement is IAtomicDvPSettlement, EIP712, ReentrancyGuard, P
         }
         emit Swept(asset, to, amount);
     }
+    // slither-disable-end reentrancy-events
 }

@@ -16,7 +16,7 @@ interface IModularCompliance {
     error ModuleNotFound(address module);
     error ZeroAddress();
 
-    function bindToken(address token, address[] calldata initialModules) external; // deployer only, once
+    function bindToken(address token_, address[] calldata initialModules) external; // deployer only, once
     function addModule(address module) external; // DEFAULT_ADMIN_ROLE; max 8
     function removeModule(address module) external; // DEFAULT_ADMIN_ROLE
     function token() external view returns (address);

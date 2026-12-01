@@ -48,6 +48,8 @@ contract ModularCompliance is IModularCompliance {
         for (uint256 i = 0; i < n; i++) {
             if (_modules[i] == module) {
                 _modules[i] = _modules[n - 1];
+                // Triage SL-08
+                // slither-disable-next-line costly-loop
                 _modules.pop();
                 break;
             }
@@ -67,6 +69,8 @@ contract ModularCompliance is IModularCompliance {
     function checkTransfer(address from, address to, uint256 amount) public view returns (bool ok, bytes32 reason) {
         uint256 n = _modules.length;
         for (uint256 i = 0; i < n; i++) {
+            // Triage SL-05
+            // slither-disable-next-line calls-loop
             (ok, reason) = IComplianceModule(_modules[i]).moduleCheck(from, to, amount);
             if (!ok) return (false, reason);
         }

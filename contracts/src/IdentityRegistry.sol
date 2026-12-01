@@ -7,6 +7,8 @@ import {Roles} from "./Roles.sol";
 
 /// @notice Per-wallet eligibility claims, written by the compliance officer and read by the token.
 contract IdentityRegistry is IIdentityRegistry {
+    // Triage SL-09
+    // slither-disable-next-line naming-convention
     IRoleRegistry public immutable ROLES;
 
     mapping(address wallet => Identity) private _identities;

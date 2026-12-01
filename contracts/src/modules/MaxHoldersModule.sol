@@ -34,6 +34,8 @@ contract MaxHoldersModule is IComplianceModule {
         if (t.balanceOf(to) != 0) return (true, bytes32(0));
         // holderCount() + 1 >= 1, so the subtraction below cannot underflow.
         uint256 after_ = t.holderCount() + 1;
+        // Triage SL-03
+        // slither-disable-next-line incorrect-equality
         if (from != address(0) && t.balanceOf(from) == amount) after_ -= 1;
         if (after_ > cap) return (false, REASON);
         return (true, bytes32(0));

@@ -5,3 +5,4 @@ broadcast
 .env*
 dist
 .superpowers
+contracts/deployments/31337.json

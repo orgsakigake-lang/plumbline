@@ -1,0 +1,30 @@
+## H-1: Arbitrary `from` Passed to `transferFrom`
+1 Found Instances
+- Found in src/TreasuryToken.sol
+## H-2: Reentrancy: State change after external call
+5 Found Instances
+- Found in src/TreasuryToken.sol
+- Found in src/TreasuryToken.sol
+- Found in src/modules/JurisdictionModule.sol
+- Found in src/modules/MaxBalanceModule.sol
+- Found in src/modules/MaxHoldersModule.sol
+## L-1: Costly operations inside loop
+2 Found Instances
+- Found in src/ModularCompliance.sol
+- Found in src/ModularCompliance.sol
+## L-2: Modifier Invoked Only Once
+2 Found Instances
+- Found in src/AtomicDvPSettlement.sol
+- Found in src/AtomicDvPSettlement.sol
+## L-3: Loop Contains `require`/`revert`
+1 Found Instances
+- Found in src/ModularCompliance.sol
+## L-4: Unchecked Return
+3 Found Instances
+- Found in src/RoleRegistry.sol
+- Found in src/RoleRegistry.sol
+- Found in src/RoleRegistry.sol
+## L-5: Unsafe ERC20 Operation
+2 Found Instances
+- Found in src/AtomicDvPSettlement.sol
+- Found in src/TreasuryToken.sol
