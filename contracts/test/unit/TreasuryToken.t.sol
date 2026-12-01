@@ -74,7 +74,7 @@ contract TreasuryTokenTest is BaseTest {
         token.setAddressFrozen(alice, true);
         vm.prank(alice);
         vm.expectRevert(abi.encodeWithSelector(ITreasuryToken.AddressIsFrozen.selector, alice));
-        token.transfer(bob, 1);
+        assertTrue(token.transfer(bob, 1));
     }
 
     function test_transfer_revertsIfRecipientFrozen() public {
@@ -83,14 +83,14 @@ contract TreasuryTokenTest is BaseTest {
         token.setAddressFrozen(bob, true);
         vm.prank(alice);
         vm.expectRevert(abi.encodeWithSelector(ITreasuryToken.AddressIsFrozen.selector, bob));
-        token.transfer(bob, 1);
+        assertTrue(token.transfer(bob, 1));
     }
 
     function test_transfer_revertsIfRecipientUnverified() public {
         _mint(alice, 100 * ONE);
         vm.prank(alice);
         vm.expectRevert(abi.encodeWithSelector(ITreasuryToken.NotVerified.selector, carol));
-        token.transfer(carol, 1);
+        assertTrue(token.transfer(carol, 1));
     }
 
     function test_transfer_revertsIfSenderUnverified() public {
@@ -99,7 +99,7 @@ contract TreasuryTokenTest is BaseTest {
         ids.removeIdentity(alice);
         vm.prank(alice);
         vm.expectRevert(abi.encodeWithSelector(ITreasuryToken.NotVerified.selector, alice));
-        token.transfer(bob, 1);
+        assertTrue(token.transfer(bob, 1));
     }
 
     function test_transfer_revertsIfPaused() public {
@@ -108,7 +108,7 @@ contract TreasuryTokenTest is BaseTest {
         token.pause();
         vm.prank(alice);
         vm.expectRevert(Pausable.EnforcedPause.selector);
-        token.transfer(bob, 1);
+        assertTrue(token.transfer(bob, 1));
     }
 
     function test_transfer_revertsAboveFreeBalance() public {
@@ -119,7 +119,7 @@ contract TreasuryTokenTest is BaseTest {
         vm.expectRevert(
             abi.encodeWithSelector(ITreasuryToken.InsufficientFreeBalance.selector, alice, 30 * ONE, 31 * ONE)
         );
-        token.transfer(bob, 31 * ONE);
+        assertTrue(token.transfer(bob, 31 * ONE));
     }
 
     function test_transfer_revertsOnModuleRejection() public {
@@ -127,7 +127,7 @@ contract TreasuryTokenTest is BaseTest {
         _mint(bob, 1);
         vm.prank(alice);
         vm.expectRevert(abi.encodeWithSelector(ITreasuryToken.ComplianceRejected.selector, bytes32("MAX_BALANCE")));
-        token.transfer(bob, 10_000_000e6);
+        assertTrue(token.transfer(bob, 10_000_000e6));
     }
 
     function test_transferFrom_appliesSameGating() public {
@@ -263,10 +263,10 @@ contract TreasuryTokenTest is BaseTest {
         _mint(alice, 100 * ONE);
         assertEq(token.holderCount(), 1);
         vm.prank(alice);
-        token.transfer(bob, 40 * ONE);
+        assertTrue(token.transfer(bob, 40 * ONE));
         assertEq(token.holderCount(), 2);
         vm.prank(alice);
-        token.transfer(bob, 60 * ONE);
+        assertTrue(token.transfer(bob, 60 * ONE));
         assertEq(token.holderCount(), 1);
         vm.prank(issuer);
         token.burn(bob, 100 * ONE);
@@ -276,7 +276,7 @@ contract TreasuryTokenTest is BaseTest {
     function test_zeroAmountTransfer_leavesHolderCount() public {
         _mint(alice, 100 * ONE);
         vm.prank(alice);
-        token.transfer(bob, 0);
+        assertTrue(token.transfer(bob, 0));
         assertEq(token.holderCount(), 1);
         assertEq(token.balanceOf(bob), 0);
     }
@@ -284,7 +284,7 @@ contract TreasuryTokenTest is BaseTest {
     function test_selfTransfer_leavesBalancesAndHolderCount() public {
         _mint(alice, 100 * ONE);
         vm.prank(alice);
-        token.transfer(alice, 100 * ONE);
+        assertTrue(token.transfer(alice, 100 * ONE));
         assertEq(token.balanceOf(alice), 100 * ONE);
         assertEq(token.holderCount(), 1);
     }
