@@ -1,0 +1,10 @@
+# Local development services. The password is a throwaway for a local-only database.
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: arc
+      POSTGRES_PASSWORD: arc_local_dev
+      POSTGRES_DB: arc_treasury
+    ports:
+      - "5432:5432"
