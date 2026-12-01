@@ -139,6 +139,7 @@ contract TreasuryToken is ERC20, Pausable, ITreasuryToken {
     // ---- transfer-agent powers
     /// @dev Event order (indexer contract): TokensUnfrozen (if any), Transfer, ForcedTransfer.
     function forcedTransfer(address from, address to, uint256 amount, bytes32 reasonCode) external onlyTransferAgent {
+        if (from == to) revert SameWallet();
         if (!identityRegistry.isVerified(to)) revert NotVerified(to);
         uint256 balance = balanceOf(from);
         if (amount > balance) revert InsufficientFreeBalance(from, balance, amount);

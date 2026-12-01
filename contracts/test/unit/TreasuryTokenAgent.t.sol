@@ -87,6 +87,16 @@ contract TreasuryTokenAgentTest is BaseTest {
         token.forcedTransfer(alice, bob, 100 * ONE + 1, REASON);
     }
 
+    function test_forcedTransfer_revertsIfSameWallet() public {
+        _mint(alice, 100 * ONE);
+        vm.prank(officer);
+        token.freezePartialTokens(alice, 80 * ONE);
+        vm.prank(agent);
+        vm.expectRevert(ITreasuryToken.SameWallet.selector);
+        token.forcedTransfer(alice, alice, 100 * ONE, REASON);
+        assertEq(token.getFrozenTokens(alice), 80 * ONE);
+    }
+
     function test_forcedTransfer_ignoresModules() public {
         _mint(alice, 100 * ONE);
         _mint(bob, 10_000_000e6);

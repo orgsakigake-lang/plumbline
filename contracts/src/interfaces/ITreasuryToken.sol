@@ -18,7 +18,11 @@ interface ITreasuryToken is IERC20, IERC20Metadata {
     );
     /// Emitted immediately after the Transfer log it annotates.
     event RecoverySuccess(
-        address indexed lostWallet, address indexed newWallet, uint256 amount, bytes32 indexed reasonCode, address operator
+        address indexed lostWallet,
+        address indexed newWallet,
+        uint256 amount,
+        bytes32 indexed reasonCode,
+        address operator
     );
 
     error NotIssuerAdmin();
