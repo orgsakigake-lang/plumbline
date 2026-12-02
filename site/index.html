@@ -131,6 +131,12 @@ gate: OPEN</pre>
 
 <section id="testnet" class="band">
   <h2>On Arc Testnet</h2>
+  <div class="live" id="live" data-state="unknown">
+    <h3>The gate right now</h3>
+    <p class="gate" id="live-gate" role="status" aria-live="polite"><strong>Checking</strong><span>Reading the last check and the chain head.</span></p>
+    <dl class="facts" id="live-facts" hidden></dl>
+    <p class="sim-note">The hourly check writes its result to a public file. This page reads that file, then asks Arc's public RPC for the current block from your browser, so a check that has gone stale shows as closed. <a href="https://github.com/orgsakigake-lang/plumbline/actions/workflows/sync-reconcile.yml">Every run is public.</a></p>
+  </div>
   <p class="lead-in" id="deploy-intro">The contracts are not deployed yet. This section fills in from the deployment record once they are.</p>
   <div class="table-wrap">
     <table id="deploy-table" hidden>

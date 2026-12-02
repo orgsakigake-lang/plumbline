@@ -143,6 +143,18 @@ describe('CLI main', () => {
     expect(r.code).toBe(0);
     expect(r.out.at(-1)).toMatch(/^reconcile: MATCH at block \d+ \(snapshot 1\)$/);
     expect((await cli(['gate'], env)).out).toEqual(['gate: OPEN']);
+    const st = await cli(['status'], env);
+    expect(st.code).toBe(0);
+    expect(st.out).toHaveLength(1);
+    const report = JSON.parse(st.out[0]!) as { latest: { block: string }; head: string };
+    expect(report).toEqual({
+      chainId: chain.chainId,
+      gate: 'OPEN',
+      reason: null,
+      head: expect.stringMatching(/^\d+$/),
+      maxStalenessBlocks: chain.cfg().maxStalenessBlocks.toString(10),
+      latest: { snapshotId: '1', status: 'MATCH', block: expect.stringMatching(/^\d+$/) },
+    });
 
     let release!: () => void;
     let entered!: () => void;
@@ -205,5 +217,12 @@ describe('CLI main', () => {
   it('gate before any reconciliation: CLOSED, exit 2', async () => {
     const r = await cli(['gate'], envOf(chain.cfg(), t.url));
     expect(r).toEqual({ code: 2, out: ['gate: CLOSED — no reconciliation yet'], err: [] });
+  });
+
+  it('status before any reconciliation: one JSON line, gate CLOSED, exit 0 (a report, not a verdict)', async () => {
+    const r = await cli(['status'], envOf(chain.cfg(), t.url));
+    expect(r.code).toBe(0);
+    expect(r.err).toEqual([]);
+    expect(JSON.parse(r.out[0]!)).toMatchObject({ gate: 'CLOSED', reason: 'no reconciliation yet', latest: null });
   });
 });

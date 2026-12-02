@@ -1,6 +1,7 @@
 name: sync-reconcile
 # Hourly indexer + reconciler run against the configured chain and the Neon database: `pnpm runner run`
-# (sync, then reconcile; one recon_snapshots row per successful run).
+# (sync, then reconcile; one recon_snapshots row per successful run). The result is then published as one
+# public JSON document (status.json on the `status` branch), which the landing page reads.
 on:
   schedule:
     - cron: '17 * * * *'
@@ -14,6 +15,8 @@ jobs:
   run:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      status: ${{ steps.run.outputs.status }}
     # No job- or workflow-level env: the secret and the run config are given only to the step that needs them,
     # never to the third-party actions or to `pnpm install`. Actions are pinned by full commit SHA.
     steps:
@@ -28,6 +31,7 @@ jobs:
       # (not a failure: that run will write the snapshot). The CLI prints only sanitised, line-oriented output
       # and this step never echoes its environment.
       - name: Sync and reconcile
+        id: run
         env:
           DB_DRIVER: neon
           # DATABASE_URL must be Neon's DIRECT (unpooled) endpoint, not the "-pooler" host: the run relies on a
@@ -52,8 +56,55 @@ jobs:
         run: |
           code=0
           pnpm --silent runner run || code=$?
+          # The public status document: gate, reason, chain head, latest snapshot. Read whatever the run's
+          # outcome was (a BREAK or an ERROR is exactly what the page must show). One line of JSON holding
+          # only block numbers, ids and statuses; the publish job re-validates it field by field.
+          if status=$(pnpm --silent runner status); then
+            echo "status=$status" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning title=sync-reconcile::status could not be read; nothing will be published"
+          fi
           if [ "$code" -eq 4 ]; then
             echo "::notice title=sync-reconcile::chain run lock held by another run; skipped"
             exit 0
           fi
           exit "$code"
+
+  # Publishes the status document. A separate job so that the only job with write access to the repository
+  # never sees DATABASE_URL, and the job that holds DATABASE_URL can only read the repository. It runs after
+  # a BREAK or ERROR too. The `status` branch is one force-pushed commit holding one file.
+  publish:
+    needs: run
+    if: always() && needs.run.outputs.status != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Publish status.json to the status branch
+        shell: bash
+        env:
+          STATUS: ${{ needs.run.outputs.status }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          dir=$(mktemp -d)
+          cd "$dir"
+          printf '%s' "$STATUS" | jq -c \
+            --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg run "$GITHUB_RUN_ID" --arg trigger "$GITHUB_EVENT_NAME" '
+              def digits: type == "string" and test("^[0-9]{1,30}$");
+              if (.chainId | type) == "number" and (.gate == "OPEN" or .gate == "CLOSED")
+                 and (.head | digits) and (.maxStalenessBlocks | digits)
+                 and (.reason == null or ((.reason | type) == "string" and (.reason | length) <= 300))
+                 and (.latest == null or ((.latest.snapshotId | digits) and (.latest.block | digits)
+                      and (.latest.status == "MATCH" or .latest.status == "BREAK" or .latest.status == "ERROR")))
+              then {chainId, gate, reason, head, maxStalenessBlocks,
+                    latest: (if .latest == null then null else (.latest | {snapshotId, status, block}) end),
+                    generatedAt: $at, runId: $run, trigger: $trigger}
+              else error("unexpected status document") end' > status.json
+          git init -q -b status
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add status.json
+          git commit -q -m "status: run $GITHUB_RUN_ID"
+          git push -q --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" status

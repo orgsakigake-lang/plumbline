@@ -37,7 +37,7 @@ import {
   StaleSnapshotError,
   UnknownHolderError,
 } from './break.js';
-import { gateLine, readGate } from './gate.js';
+import { gateLine, readGate, readGateStatus, statusReport } from './gate.js';
 import { ConfigMismatchError, ReorgDetectedError, RpcResponseError, runSync } from './indexer.js';
 import { recordErrorSnapshot, runReconcile, type ReconResult, type ReconSkipped } from './reconcile.js';
 import { ClassificationError, PendingLogError, RemovedLogError, UnknownEventError } from './types.js';
@@ -54,6 +54,7 @@ export type Command =
   | { name: 'reconcile' }
   | { name: 'run' }
   | { name: 'gate' }
+  | { name: 'status' }
   | { name: 'simulate-break'; holder: Address; amount: bigint; allowMainnet: boolean }
   | { name: 'resolve-break'; snapshotId: bigint; note: string; action: { kind: 'print' } | { kind: 'submit'; signature: Hex } };
 
@@ -68,6 +69,8 @@ commands:
   run                  sync, then reconcile (a sync failure exits 3 after recording an ERROR snapshot at
                        the latest checkpoint, which closes the gate until the next good run)
   gate                 print "gate: OPEN" or "gate: CLOSED — <reason>" (includes the staleness check)
+  status               print the gate, its reason, the chain head and the latest snapshot as one line of
+                       JSON (read-only; exits 0 whatever the gate says, 3 if the chain head is unreadable)
   simulate-break --holder 0x... [--amount N] [--i-understand-this-is-mainnet]
                        post a MANUAL adjustment moving N (default 1) tTBILL base units from the holder's
                        ledger balance to SUSPENSE; the next reconcile must BREAK and close the gate.
@@ -102,6 +105,7 @@ const ALLOWED: Record<string, readonly OptionName[]> = {
   reconcile: [],
   run: [],
   gate: [],
+  status: [],
   'simulate-break': ['holder', 'amount', 'i-understand-this-is-mainnet'],
   'resolve-break': ['snapshot', 'note', 'print-typed-data', 'signature'],
 };
@@ -154,7 +158,7 @@ export function parseCli(argv: string[]): Command {
       action: signature === undefined ? { kind: 'print' } : { kind: 'submit', signature: signature as Hex },
     };
   }
-  return { name: name as 'sync' | 'reconcile' | 'run' | 'gate' };
+  return { name: name as 'sync' | 'reconcile' | 'run' | 'gate' | 'status' };
 }
 
 /** Pure: exit code of a reconcile outcome. */
@@ -336,6 +340,19 @@ async function dispatch(cmd: Exclude<Command, { name: 'help' }>, ctx: Ctx): Prom
       const d = await readGate(db, cfg, head);
       io.out(gateLine(d));
       return d.open ? EXIT.OK : EXIT.BREAK;
+    }
+    case 'status': {
+      let head: bigint;
+      try {
+        const { client } = await firstWorkingClient(cfg);
+        head = await client.getBlockNumber({ cacheTime: 0 });
+      } catch (err) {
+        io.err(`status: cannot read the chain head: ${sanitizeError(err, ctx.secrets)}`);
+        return EXIT.ERROR;
+      }
+      const s = await readGateStatus(db, cfg, head);
+      io.out(JSON.stringify(statusReport({ chainId: cfg.chainId, head, maxStalenessBlocks: cfg.maxStalenessBlocks, ...s })));
+      return EXIT.OK;
     }
     case 'simulate-break': {
       const r = await simulateBreak({ db, cfg }, { holder: cmd.holder, amount: cmd.amount, allowMainnet: cmd.allowMainnet });

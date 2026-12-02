@@ -45,6 +45,40 @@ export function gateLine(d: GateDecision): string {
  * settlement_gate view says CLOSED while the decision would be OPEN, the gate is reported CLOSED.
  */
 export async function readGate(db: Db, cfg: Config, head: bigint): Promise<GateDecision> {
+  return (await readGateStatus(db, cfg, head)).decision;
+}
+
+export type LatestSnapshot = NonNullable<GateInputs['latest']>;
+
+export interface StatusReport {
+  chainId: number;
+  gate: 'OPEN' | 'CLOSED';
+  reason: string | null;
+  head: string;
+  maxStalenessBlocks: string;
+  latest: { snapshotId: string; status: LatestSnapshot['status']; block: string } | null;
+}
+
+/** Pure: the public, read-only status document (`status` command). Integers are decimal strings. */
+export function statusReport(a: {
+  chainId: number;
+  head: bigint;
+  maxStalenessBlocks: bigint;
+  decision: GateDecision;
+  latest: LatestSnapshot | null;
+}): StatusReport {
+  return {
+    chainId: a.chainId,
+    gate: a.decision.open ? 'OPEN' : 'CLOSED',
+    reason: a.decision.open ? null : a.decision.reason,
+    head: dec(a.head),
+    maxStalenessBlocks: dec(a.maxStalenessBlocks),
+    latest: a.latest === null ? null : { snapshotId: dec(a.latest.snapshotId), status: a.latest.status, block: dec(a.latest.block) },
+  };
+}
+
+/** readGate plus the latest snapshot it decided on (same transaction, same fail-closed rule). */
+export async function readGateStatus(db: Db, cfg: Config, head: bigint): Promise<{ decision: GateDecision; latest: LatestSnapshot | null }> {
   const chain = BigInt(cfg.chainId).toString(10);
   const r = await db.tx(async (c) => {
     await c.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
@@ -74,13 +108,15 @@ export async function readGate(db: Db, cfg: Config, head: bigint): Promise<GateD
     const view = await c.query<{ state: string }>('SELECT state FROM settlement_gate WHERE chain_id = $1', [chain]);
     return { latest: latest.rows[0], unresolved: unresolved.rows[0]?.id ?? null, manual: manual.rows[0]?.id ?? null, view: view.rows[0]?.state };
   });
+  const latest: LatestSnapshot | null =
+    r.latest === undefined ? null : { snapshotId: BigInt(r.latest.snapshot_id), status: r.latest.status, block: BigInt(r.latest.block_number) };
   const decision = gateDecision({
-    latest: r.latest === undefined ? null : { snapshotId: BigInt(r.latest.snapshot_id), status: r.latest.status, block: BigInt(r.latest.block_number) },
+    latest,
     unresolvedBreakId: r.unresolved === null ? null : BigInt(r.unresolved),
     manualEntryAfterMatch: r.manual === null ? null : BigInt(r.manual),
     head,
     maxStalenessBlocks: cfg.maxStalenessBlocks,
   });
-  if (decision.open && r.view !== 'OPEN') return { open: false, reason: `settlement_gate view is ${r.view ?? 'missing'}` };
-  return decision;
+  if (decision.open && r.view !== 'OPEN') return { decision: { open: false, reason: `settlement_gate view is ${r.view ?? 'missing'}` }, latest };
+  return { decision, latest };
 }

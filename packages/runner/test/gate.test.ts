@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { gateDecision, gateLine } from '../src/gate.js';
+import { gateDecision, gateLine, statusReport } from '../src/gate.js';
 
 const base = { unresolvedBreakId: null, manualEntryAfterMatch: null, head: 120n, maxStalenessBlocks: 100n };
 
@@ -44,5 +44,29 @@ describe('gateDecision', () => {
   it('prints gate: OPEN or gate: CLOSED — reason', () => {
     expect(gateLine({ open: true })).toBe('gate: OPEN');
     expect(gateLine({ open: false, reason: 'no reconciliation yet' })).toBe('gate: CLOSED — no reconciliation yet');
+  });
+});
+
+describe('statusReport', () => {
+  const meta = { chainId: 5042002, head: 120n, maxStalenessBlocks: 100n };
+  it('open gate: integers as decimal strings, reason null', () => {
+    expect(statusReport({ ...meta, decision: { open: true }, latest: { snapshotId: 5n, status: 'MATCH', block: 60n } })).toEqual({
+      chainId: 5042002,
+      gate: 'OPEN',
+      reason: null,
+      head: '120',
+      maxStalenessBlocks: '100',
+      latest: { snapshotId: '5', status: 'MATCH', block: '60' },
+    });
+  });
+  it('closed gate before any reconciliation: latest null, reason given', () => {
+    expect(statusReport({ ...meta, decision: { open: false, reason: 'no reconciliation yet' }, latest: null })).toEqual({
+      chainId: 5042002,
+      gate: 'CLOSED',
+      reason: 'no reconciliation yet',
+      head: '120',
+      maxStalenessBlocks: '100',
+      latest: null,
+    });
   });
 });

@@ -17,7 +17,7 @@ const HOLDER = '0x5000000000000000000000000000000000000005';
 const SIG = `0x${'ab'.repeat(65)}`;
 
 describe('parseCli', () => {
-  it.each(['sync', 'reconcile', 'run', 'gate'] as const)('%s takes no options', (name) => {
+  it.each(['sync', 'reconcile', 'run', 'gate', 'status'] as const)('%s takes no options', (name) => {
     expect(parseCli([name])).toEqual({ name });
     expect(() => parseCli([name, '--holder', HOLDER])).toThrow(UsageError);
     expect(() => parseCli([name, 'extra'])).toThrow(UsageError);

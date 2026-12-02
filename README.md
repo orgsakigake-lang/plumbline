@@ -81,6 +81,8 @@ pnpm runner resolve-break --snapshot 42 --note "why this break is resolved" --si
 
 If the ledger changes between steps 1 and 3 (for example, another adjustment is posted), the signature no longer matches, recovers to another address and is rejected; nothing is written. Print the plan again, read it and re-sign.
 
+**Live status.** After every run the workflow publishes one public JSON document, `status.json` on the repository's `status` branch (the output of `pnpm runner status`: gate, reason, chain head, latest snapshot; plus the time and the run id). The landing page reads it and asks the public RPC for the current block in the visitor's browser, so a check that has gone stale is shown as closed. The job that publishes has write access to the repository and never sees `DATABASE_URL`; the job that holds `DATABASE_URL` can only read the repository. The document is a convenience for readers, not a control: it is as trustworthy as the workflow and the database behind it.
+
 CLI exit codes: `0` ok (gate `OPEN`), `1` usage, refusal or unexpected error, `2` `BREAK` (gate `CLOSED`), `3` `ERROR` (including a failed sync, which also records an `ERROR` snapshot at the latest checkpoint), `4` another run holds the chain lock. The scheduled workflow `.github/workflows/sync-reconcile.yml` runs `pnpm runner run` hourly against the configured chain and the Neon database, connected as a login role granted `ledger_app` (`docs/TESTNET_CHECKLIST.md`).
 
 On Arc (chain ids 5042 and 5042002) the runner refuses to start unless `NATIVE_TRANSFER_LOG_ADDRESS`, `USDC_ADDRESS` and `MULTICALL3_ADDRESS` are Arc's fixed addresses, and it rejects the zero address for every contract address on any chain.

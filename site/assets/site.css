@@ -163,6 +163,18 @@ button.quiet:hover:not(:disabled) { background: transparent; color: var(--chalk)
 .term .good { color: #8fd6b3; }
 
 /* Bands */
+.live { margin: 0 0 44px; max-width: 1040px; }
+.live h3 { margin: 0; }
+.live .gate { border-left-color: var(--slate-2); background: var(--panel); }
+.live .gate strong { color: var(--slate); }
+.live[data-state="open"] .gate { border-left-color: var(--true); background: #e3f1ea; }
+.live[data-state="open"] .gate strong { color: var(--true); }
+.live[data-state="closed"] .gate { border-left-color: var(--break); background: #f7e5e2; }
+.live[data-state="closed"] .gate strong { color: var(--break); }
+.live .facts { margin-top: 18px; }
+.live .facts dd { word-break: normal; }
+.live .sim-note { margin-top: 18px; max-width: var(--measure); }
+
 .band { padding-top: 64px !important; padding-bottom: 64px !important; border-top: 1px solid var(--rule); }
 .lead-in { font-size: 18px; margin-bottom: 26px; }
 
