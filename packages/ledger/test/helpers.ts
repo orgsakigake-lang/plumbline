@@ -130,6 +130,15 @@ export async function posting(
   );
 }
 
+/** Inserts an indexer checkpoint covering [from, to]. */
+export async function checkpoint(db: Db, from: bigint, to: bigint, chainId = CHAIN): Promise<void> {
+  await db.query(
+    `INSERT INTO indexer_checkpoints (chain_id, from_block, to_block, to_block_hash, entries_written, run_id)
+     VALUES ($1, $2, $3, '\\x01', 0, 'run')`,
+    [chainId, from, to],
+  );
+}
+
 /** Inserts a recon snapshot; returns snapshot_id. */
 export async function snapshot(
   db: Db, status: 'MATCH' | 'BREAK' | 'ERROR', chainId = CHAIN, checks: object = {},
@@ -153,7 +162,7 @@ export async function resolve(db: Db, snapshotId: string): Promise<void> {
  * Inserts a balanced MANUAL adjustment (two postings) on `chainId`, creating a throwaway asset and two
  * accounts for it on first use. Returns entry_id.
  */
-export async function manualEntry(db: Db, chainId = CHAIN): Promise<string> {
+export async function manualEntry(db: Db, chainId = CHAIN, block = 200n): Promise<string> {
   return db.tx(async (c) => {
     const assetId = chainId === CHAIN ? 90 : 91;
     await c.query(
@@ -175,8 +184,8 @@ export async function manualEntry(db: Db, chainId = CHAIN): Promise<string> {
     const credit = await acct('ISSUANCE');
     const e = (await c.query<{ entry_id: string }>(
       `INSERT INTO journal_entries (chain_id, source, entry_type, block_number, memo)
-       VALUES ($1, 'MANUAL', 'ADJUSTMENT', 200, 'test adjustment') RETURNING entry_id`,
-      [chainId],
+       VALUES ($1, 'MANUAL', 'ADJUSTMENT', $2, 'test adjustment') RETURNING entry_id`,
+      [chainId, block],
     )).rows[0]!.entry_id;
     await posting(c, e, debit, assetId, 'DEBIT', '1');
     await posting(c, e, credit, assetId, 'CREDIT', '1');

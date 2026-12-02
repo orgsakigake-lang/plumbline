@@ -213,11 +213,15 @@ describe('runReconcile', () => {
     ]);
   });
 
-  it('an adjustment dated after B is not counted (ledger read is as of B)', async () => {
+  it('an adjustment dated after B is rejected by the ledger, so no MATCH can cover it uncompared', async () => {
+    // The ledger read is as of B (block_number <= B) while the MATCH high-water mark covers every
+    // entry_id: an adjustment dated B + 1 would be vouched for without having been compared.
     const [a] = await populate();
     await sync();
     const B = (await lastCheckpoint()).block;
-    await adjust({ cls: 'HOLDER_AVAILABLE', wallet: a }, { cls: 'SUSPENSE', wallet: null }, 1n, B + 1n);
+    await expect(adjust({ cls: 'HOLDER_AVAILABLE', wallet: a }, { cls: 'SUSPENSE', wallet: null }, 1n, B + 1n)).rejects.toThrow(
+      `ledger: manual entry for chain ${chain.chainId} at block ${B + 1n} is beyond the latest checkpoint block ${B}`,
+    );
     expect((await reconcile()).status).toBe('MATCH');
   });
 

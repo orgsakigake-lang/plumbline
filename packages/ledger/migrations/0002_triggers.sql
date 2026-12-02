@@ -207,3 +207,39 @@ END $$;
 CREATE TRIGGER recon_resolutions_target
   BEFORE INSERT ON public.recon_resolutions
   FOR EACH ROW EXECUTE FUNCTION public.assert_resolution_target();
+
+-- 7. MANUAL entries are bounded by the latest checkpoint ----------------------------------------
+-- Reconcile compares the ledger as of B = the latest checkpoint's to_block (block_number <= B) and
+-- records the max entry_id it could see as the MATCH's ledgerHighWater; settlement_gate treats every
+-- MANUAL entry at or below that mark as vouched for. Two ways a MANUAL entry could get under the
+-- mark without having been compared are closed here:
+--  a. dated beyond B: rejected. (No checkpoint yet: rejected too, nothing could compare it.)
+--  b. inserted with an entry_id drawn before, but committed after, the entries a later reconcile
+--     saw: the per-chain checkpoint lock (the one assert_checkpoint_contiguous() takes) is taken
+--     first and entry_id is re-drawn under it, so a MANUAL entry's id is above every id of a batch
+--     whose checkpoint committed before it, and a batch that checkpoints later waits for this
+--     transaction to end. Under REPEATABLE READ a stale MAX(to_block) is lower, hence stricter.
+-- CHAIN entries are not bounded: the indexer writes a batch's entries before its checkpoint.
+CREATE FUNCTION public.assert_manual_entry_bounded() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
+  latest bigint;
+BEGIN
+  PERFORM pg_catalog.pg_advisory_xact_lock(
+    pg_catalog.hashtextextended('arc-dvp ledger checkpoint ' || NEW.chain_id, 0));
+  SELECT pg_catalog.max(k.to_block) INTO latest FROM public.indexer_checkpoints k WHERE k.chain_id = NEW.chain_id;
+  IF latest IS NULL THEN
+    RAISE EXCEPTION 'ledger: manual entry for chain % rejected: no indexer checkpoint yet', NEW.chain_id
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.block_number > latest THEN
+    RAISE EXCEPTION 'ledger: manual entry for chain % at block % is beyond the latest checkpoint block %',
+      NEW.chain_id, NEW.block_number, latest USING ERRCODE = 'check_violation';
+  END IF;
+  NEW.entry_id := pg_catalog.nextval('public.journal_entries_entry_id_seq'::pg_catalog.regclass);
+  RETURN NEW;
+END $$;
+
+CREATE TRIGGER journal_entries_manual_bounded
+  BEFORE INSERT ON public.journal_entries
+  FOR EACH ROW WHEN (NEW.source = 'MANUAL') EXECUTE FUNCTION public.assert_manual_entry_bounded();

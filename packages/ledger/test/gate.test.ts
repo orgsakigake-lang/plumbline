@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { CHAIN, chainEntry, freshDb, manualEntry, resolve, snapshot, type TestDb } from './helpers.js';
+import { CHAIN, chainEntry, checkpoint, freshDb, manualEntry, posting, resolve, snapshot, type TestDb } from './helpers.js';
 
 let t: TestDb;
 beforeEach(async () => {
   t = await freshDb();
   await t.db.query('INSERT INTO chain_config (chain_id, start_block) VALUES ($1, 0), (31337, 0)', [CHAIN]);
+  // MANUAL entries may not be dated beyond the latest checkpoint; the helpers date them at block 200.
+  await checkpoint(t.db, 0n, 200n);
+  await checkpoint(t.db, 0n, 200n, 31337n);
 });
 afterEach(async () => {
   // t is unset when beforeEach failed (e.g. Postgres unreachable): report that error, not this one.
@@ -178,5 +181,66 @@ describe('settlement_gate: ledger writes after the last MATCH', () => {
     await manualEntry(t.db, 31337n);
     expect((await gate()).state).toBe('OPEN');
     expect((await gate(31337n)).state).toBe('CLOSED');
+  });
+});
+
+describe('MANUAL entries are bounded by the latest checkpoint', () => {
+  const rawManual = (chain: bigint, block: bigint) =>
+    t.db.query(
+      `INSERT INTO journal_entries (chain_id, source, entry_type, block_number, memo)
+       VALUES ($1, 'MANUAL', 'ADJUSTMENT', $2, 'future-dated')`,
+      [chain, block],
+    );
+
+  it('a MANUAL entry dated beyond the latest checkpoint block is rejected', async () => {
+    // Reconcile compares entries with block_number <= the checkpoint block, yet its MATCH high-water
+    // mark covers every entry_id it could see: a future-dated entry would be vouched for uncompared.
+    await expect(rawManual(CHAIN, 201n)).rejects.toThrow(
+      `ledger: manual entry for chain ${CHAIN} at block 201 is beyond the latest checkpoint block 200`,
+    );
+  });
+
+  it('a MANUAL entry on a chain with no checkpoint is rejected', async () => {
+    await t.db.query('INSERT INTO chain_config (chain_id, start_block) VALUES (777, 0)');
+    await expect(rawManual(777n, 0n)).rejects.toThrow(
+      'ledger: manual entry for chain 777 rejected: no indexer checkpoint yet',
+    );
+  });
+
+  it('the bound follows the latest checkpoint', async () => {
+    await checkpoint(t.db, 201n, 210n);
+    await manualEntry(t.db, CHAIN, 210n);
+    await expect(rawManual(CHAIN, 211n)).rejects.toThrow('beyond the latest checkpoint block 210');
+  });
+
+  it('a MANUAL insert that waited for a concurrent checkpoint writer gets an entry_id above that writer\'s entries', async () => {
+    // Without this, the waiting writer keeps the lower entry_id it drew first, commits after a reconcile
+    // has recorded a higher high-water mark, and is covered by that MATCH without having been compared.
+    await manualEntry(t.db); // creates the throwaway asset and accounts
+    const accounts = (await t.db.query<{ account_id: string }>(
+      'SELECT account_id FROM ledger_accounts WHERE chain_id = $1 AND asset_id = 90 ORDER BY account_id',
+      [CHAIN],
+    )).rows.map((r) => r.account_id);
+    const other = t.other();
+    let manual: Promise<string> | undefined;
+    const chainId = await t.db.tx(async (c) => {
+      await checkpoint(c, 201n, 210n); // takes the per-chain checkpoint lock until commit
+      manual = manualEntry(other);
+      manual.catch(() => undefined); // awaited below
+      for (let i = 0; ; i++) {
+        const waiting = (await t.db.query<{ n: string }>(
+          `SELECT count(*) AS n FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event_type = 'Lock' AND wait_event = 'advisory'`,
+        )).rows[0]!.n;
+        if (waiting === '1') break;
+        if (i === 100) throw new Error('the MANUAL insert did not wait for the checkpoint lock');
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      const e = await chainEntry(c, { block: 205n });
+      await posting(c, e, accounts[0]!, 90, 'DEBIT', '1');
+      await posting(c, e, accounts[1]!, 90, 'CREDIT', '1');
+      return e;
+    });
+    expect(BigInt(await manual!)).toBeGreaterThan(BigInt(chainId));
   });
 });

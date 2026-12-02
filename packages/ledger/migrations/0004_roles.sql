@@ -24,6 +24,8 @@ TO ledger_app;
 
 -- audit_chain() draws seq explicitly with nextval(), which needs USAGE on the identity sequence.
 GRANT USAGE ON SEQUENCE public.audit_log_seq_seq TO ledger_app;
+-- assert_manual_entry_bounded() re-draws entry_id the same way.
+GRANT USAGE ON SEQUENCE public.journal_entries_entry_id_seq TO ledger_app;
 
 GRANT SELECT ON public.account_balances, public.settlement_gate, public.address_freeze_status TO ledger_app;
 GRANT EXECUTE ON FUNCTION public.balances_as_of(bigint, bigint) TO ledger_app;

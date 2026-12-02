@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { CHAIN, chainEntry, freshDb, posting, seed, txHash, wallet, type TestDb } from './helpers.js';
+import { CHAIN, START_BLOCK, chainEntry, checkpoint, freshDb, posting, seed, txHash, wallet, type TestDb } from './helpers.js';
 
 let t: TestDb;
 let a: Awaited<ReturnType<typeof seed>>;
@@ -193,6 +193,7 @@ describe('row constraints', () => {
   });
 
   it('MANUAL entry with a tx_hash is rejected', async () => {
+    await checkpoint(t.db, START_BLOCK, 101n); // a MANUAL entry may not be dated beyond the latest checkpoint
     await expect(
       t.db.query(
         `INSERT INTO journal_entries (chain_id, source, entry_type, block_number, tx_hash, memo)
@@ -210,6 +211,7 @@ describe('row constraints', () => {
   });
 
   it('a MANUAL ADJUSTMENT with a memo and balanced postings commits', async () => {
+    await checkpoint(t.db, START_BLOCK, 101n); // a MANUAL entry may not be dated beyond the latest checkpoint
     await t.db.tx(async (c) => {
       const r = await c.query<{ entry_id: string }>(
         `INSERT INTO journal_entries (chain_id, source, entry_type, block_number, memo)
