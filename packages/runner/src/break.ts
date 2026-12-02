@@ -204,7 +204,7 @@ export interface PlannedReversal {
 /**
  * What a resolution of `target` will write. ATTESTATION: a MATCH snapshot already follows the target BREAK,
  * so the ledger agrees with the chain and nothing is reversed (adjustmentHash = 32 zero bytes). REVERSAL:
- * no MATCH follows it; every unreversed MANUAL adjustment gets one reversing entry, and the gate stays
+ * no MATCH follows it; every unreversed MANUAL adjustment newer than the last MATCH gets one reversing entry, and the gate stays
  * CLOSED until the next reconcile returns MATCH (that reconcile is the check on the reversals).
  */
 export interface ResolutionPlan {
@@ -249,8 +249,10 @@ export function formatResolutionPlan(plan: ResolutionPlan): string[] {
  * chain whatever snapshots follow it; it must not be resolved yet and must be `snapshotId`. If a MATCH
  * snapshot follows it, the plan is an attestation only, unless a MANUAL entry is newer than the ledger
  * high-water mark of the newest such MATCH (LedgerChangedSinceMatchError: reconcile first). Otherwise every MANUAL ADJUSTMENT that is neither a
- * reversal nor reversed gets one reversing entry (ascending entry_id), and the hash covers the reversing
- * postings of all of them, in creation order.
+ * reversal nor reversed, and is newer than the ledger high-water mark of the chain's latest MATCH (same
+ * well-formedness rule; no MATCH counts as mark 0), gets one reversing entry (ascending entry_id), and the
+ * hash covers the reversing postings of all of them, in creation order. Adjustments at or below that mark
+ * belong to a ledger a MATCH found in agreement with the chain (e.g. an earlier cure): they stay.
  */
 async function planResolution(s: Db, cfg: Config, snapshotId: bigint): Promise<InternalPlan> {
   const chain = chainKey(cfg);
@@ -312,6 +314,12 @@ async function planResolution(s: Db, cfg: Config, snapshotId: bigint): Promise<I
        JOIN assets a ON a.asset_id = jp.asset_id
       WHERE e.chain_id = $1 AND e.source = 'MANUAL' AND e.entry_type = 'ADJUSTMENT' AND e.reverses_entry_id IS NULL
         AND NOT EXISTS (SELECT 1 FROM journal_entries r WHERE r.reverses_entry_id = e.entry_id)
+        AND e.entry_id > coalesce((
+              SELECT CASE WHEN jsonb_typeof(m.checks -> 'ledgerHighWater') = 'string'
+                           AND (m.checks ->> 'ledgerHighWater') ~ '^[0-9]{1,18}$'
+                          THEN (m.checks ->> 'ledgerHighWater')::bigint ELSE 0 END
+                FROM recon_snapshots m WHERE m.chain_id = $1 AND m.status = 'MATCH'
+               ORDER BY m.snapshot_id DESC LIMIT 1), 0)
       ORDER BY e.entry_id, jp.posting_id`,
     [chain],
   );

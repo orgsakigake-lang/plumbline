@@ -376,6 +376,33 @@ describe('resolveBreak', () => {
     expect(plan.reversals.map((r) => r.reverses.toString())).toContain(slip);
   });
 
+  it('a reversal leaves an earlier cure that a MATCH vouched for in place: only adjustments newer than the last MATCH are reversed', async () => {
+    // BREAK 1 is cured by an unlinked MANUAL adjustment and attested after a MATCH. Reversing that cure
+    // when a later, unrelated break is resolved would break the ledger again.
+    const [a, b] = await populate();
+    const dropTransfers = (e: ChainEventRow[], c: Config): ClassifiedTx => {
+      const out = classifyTransaction(e, c);
+      return { ...out, entries: out.entries.filter((x) => x.entryType !== 'TRANSFER') };
+    };
+    await sync(dropTransfers);
+    const first = await reconcile();
+    expect(first.status).toBe('BREAK');
+    await manualAdjustment({ cls: 'HOLDER_AVAILABLE', wallet: a }, { cls: 'HOLDER_AVAILABLE', wallet: b }, 10n * E6, await lastCheckpoint(), 'operator cure: missing transfer');
+    expect((await reconcile()).status).toBe('MATCH');
+    const attest = await resolutionToSign(deps(), { snapshotId: first.snapshotId, note: 'cured' });
+    await resolveBreak(deps(), { snapshotId: first.snapshotId, note: 'cured', signature: await issuer.signTypedData(attest) });
+
+    const { entryId } = await simulateBreak(deps(), { holder: a, amount: 1n });
+    const second = await reconcile();
+    expect(second.status).toBe('BREAK');
+    const { plan, typedData } = await prepareResolution(deps(), { snapshotId: second.snapshotId, note: 'reverse' });
+    expect(plan.mode).toBe('REVERSAL');
+    expect(plan.reversals.map((r) => [r.reverses, r.memo])).toEqual([[entryId, 'simulate-break']]);
+    await resolveBreak(deps(), { snapshotId: second.snapshotId, note: 'reverse', signature: await issuer.signTypedData(typedData) });
+    expect((await reconcile()).status).toBe('MATCH');
+    expect(await readGate(t.db, chain.cfg(), await chain.client.getBlockNumber())).toEqual({ open: true });
+  });
+
   it('gate is CLOSED between simulate-break and the next reconcile (manual entry newer than the last MATCH)', async () => {
     const [a] = await populate();
     await sync();

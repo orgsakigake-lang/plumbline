@@ -92,6 +92,9 @@ jobs:
       - run: pnpm -F @arc-dvp/runner test:int
       # The one-command local demo (its own Postgres via docker compose on 127.0.0.1:5433, its own Anvil).
       - name: 'Local demo; the last line must be "gate: OPEN"'
+        # An explicit `shell: bash` runs with `-eo pipefail`, so a failing demo script fails the step
+        # even though its output is piped through tee.
+        shell: bash
         run: |
           scripts/demo-local.sh | tee demo.log
           test "$(tail -n 1 demo.log)" = "gate: OPEN"

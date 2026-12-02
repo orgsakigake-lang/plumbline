@@ -57,7 +57,7 @@ A resolution is an EIP-712 signature over `Resolution(uint256 snapshotId, string
 The target is always the latest unresolved `BREAK`, whatever snapshots follow it. A resolution is one of two kinds:
 
 - **Attestation only.** A `MATCH` snapshot already follows the `BREAK` (for example, the break was cured by a later sync or a manual adjustment: an append-only ledger cannot be re-indexed). The ledger already agrees with the chain, so nothing is reversed and no journal entry is written. `adjustmentHash` is 32 zero bytes. The gate opens as soon as the resolution is recorded. It is refused (`LedgerChangedSinceMatchError`) while a `MANUAL` entry is newer than that `MATCH`'s high-water mark: reconcile first, then resolve the latest `BREAK`.
-- **Reversal.** No `MATCH` follows the `BREAK`. Every unreversed `MANUAL` adjustment gets a reversing entry, and `adjustmentHash` commits to exactly those postings. The gate stays `CLOSED` until the next reconcile returns `MATCH`; that reconcile is the check on the reversals.
+- **Reversal.** No `MATCH` follows the `BREAK`. Every unreversed `MANUAL` adjustment newer than the last `MATCH` gets a reversing entry (earlier ones belong to a ledger that `MATCH` found in agreement with the chain, so they stay), and `adjustmentHash` commits to exactly those postings. The gate stays `CLOSED` until the next reconcile returns `MATCH`; that reconcile is the check on the reversals.
 
 ```sh
 # 1. Print the plan (stderr) and the typed data to sign (stdout) for the latest unresolved BREAK.
