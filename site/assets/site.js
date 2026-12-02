@@ -1,3 +1,4 @@
+/* global window, document */
 // The gate walkthrough. Every output line is copied from a real run of scripts/demo-local.sh.
 (() => {
   const sim = document.getElementById('sim');
