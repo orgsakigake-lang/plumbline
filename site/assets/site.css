@@ -5,7 +5,6 @@
   --slate-2: #4a5a6b;
   --rule: #cfd5db;
   --chalk: #2a63c4;
-  --brass: #b4893a;
   --true: #1c7a54;
   --break: #bf3a2b;
   --term-bg: #16222f;
@@ -106,7 +105,7 @@ p { margin: 0 0 14px; max-width: var(--measure); }
 .line svg { display: block; overflow: visible; transform-origin: 20px 0; }
 .line .string { stroke: var(--slate); stroke-width: 2; fill: none; }
 .line .cap { fill: var(--slate); }
-.line .bob { fill: var(--brass); }
+.line .bob { fill: var(--chalk); }
 
 .sim[data-state="dirty"] .side.ledger,
 .sim[data-state="break"] .side.ledger { transform: translateY(14px) rotate(1.4deg); border-top-color: var(--break); }

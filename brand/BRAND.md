@@ -24,11 +24,11 @@ Never describe it as audited, production-ready, regulated, backed or redeemable.
 
 ## Mark
 
-`mark.svg` is a plumb bob on its line. `mark-mono.svg` is the single-colour version (it takes `currentColor`).
+`mark.svg` is a circle split by a vertical line: two halves, the ledger (Slate) and the chain (Chalk), in exact alignment. The gap is the plumb line. `mark-mono.svg` is the single-colour version (it takes `currentColor`).
 
-- Keep clear space around the mark equal to the width of the bob's cap.
+- Keep clear space around the mark equal to a quarter of its diameter.
 - Minimum size 16 px.
-- The line always hangs vertically. Do not rotate, tilt or mirror the mark.
+- The gap is always vertical. Do not rotate, tilt or mirror the mark, and do not swap the two colours.
 
 ## Colour
 
@@ -37,7 +37,6 @@ Never describe it as audited, production-ready, regulated, backed or redeemable.
 | Plaster | `#EDEFF1` | Page background |
 | Slate | `#1B2A3A` | Text, the line |
 | Chalk | `#2A63C4` | Links, the chain side, primary actions |
-| Brass | `#B4893A` | The bob; used sparingly |
 | True | `#1C7A54` | Gate open, MATCH |
 | Break | `#BF3A2B` | Gate closed, BREAK |
 
