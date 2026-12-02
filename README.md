@@ -87,7 +87,11 @@ On Arc (chain ids 5042 and 5042002) the runner refuses to start unless `NATIVE_T
 
 ## Arc Testnet
 
-**No testnet deployment exists yet.** The contracts have not been deployed to Arc Testnet (chain id 5042002), and the hourly workflow has no repository variables set. Deployed addresses and the first `MATCH` snapshot's block: *to be filled in after the author runs the checklist.*
+**Deployed on Arc Testnet (chain id 5042002) at block 75187588.** The record is [`contracts/deployments/5042002.json`](contracts/deployments/5042002.json), written by `verify()` after its live-chain checks passed. Token `0xB53F0f6b653A33bf24eEe6C0bAD3daA4AAD09196`, settlement `0xb60478980D8E374719C61af60424122a2d736716`, role registry `0xafc39aD249863313eD97E62b357DeAdCdab1d75a` ([explorer](https://explorer.testnet.arc.io/address/0xB53F0f6b653A33bf24eEe6C0bAD3daA4AAD09196)).
+
+- First DvP: 10 tTBILL for 9.5 USDC, transaction `0xff5943e4d02143439886e5682ebdedbb51378d410527a3e366888b9ef4f99949`.
+- First `MATCH`: block 75187808 (snapshot 1). `simulate-break` then produced a `BREAK` at block 75187880; a resolution signed by a wallet without the role was refused; the issuer admin's was accepted; `MATCH` again at block 75187936. Transcript: [`docs/review/testnet-transcript.txt`](docs/review/testnet-transcript.txt).
+- The ledger behind those snapshots is a local PostgreSQL database, connected through the restricted `ledger_app` role. **The hourly workflow is not running**: it needs a hosted database and its repository variables (checklist steps 5, 5a and 9).
 
 What does exist: a read-only probe of the live testnet (`pnpm probe`, `scripts/arc-probe.ts`) whose receipts are replayed in `packages/runner/test/arc-fixtures.test.ts`, and the step-by-step, author-run procedure in [`docs/TESTNET_CHECKLIST.md`](docs/TESTNET_CHECKLIST.md) (wallets in a Foundry keystore, deploy, explorer verification, a live DvP on two signatures, the workflow, `simulate-break` / `resolve-break`, and the one-transaction signing probe `pnpm probe -- --sign`).
 

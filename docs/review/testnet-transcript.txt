@@ -1,0 +1,34 @@
+$ runner simulate-break --holder alice --amount 1
+simulate-break: entry 5 at block 75187808: DEBIT HOLDER_AVAILABLE 0x2E5bac176Bac893C6A51e0E56d2D57c77aBCB0e1 / CREDIT SUSPENSE, 1 tTBILL base unit(s)
+$ runner gate
+gate: CLOSED — ledger changed since last MATCH (manual entry 5)
+(exit 2)
+$ runner run
+sync: indexed blocks 75187809..75187880 in 1 batch(es), 0 journal entries
+reconcile: BREAK at block 75187880 (snapshot 2)
+  diff: holders 0x2E5bac176Bac893C6A51e0E56d2D57c77aBCB0e1 balance: onchain=990000000 ledger=989999999
+  diff: suspense TTBILL balance: onchain=- ledger=1
+(exit 2)
+$ runner resolve-break --snapshot 2 --print-typed-data
+resolution plan: BREAK snapshot 2 at block 75187880
+mode: 1 reversal(s): no MATCH snapshot follows BREAK 2: the gate stays CLOSED until the next reconcile returns MATCH
+reversal 1: reverses entry 5 (memo "simulate-break")
+  asset=TTBILL class=HOLDER_AVAILABLE wallet=0x2E5bac176Bac893C6A51e0E56d2D57c77aBCB0e1 direction=CREDIT amount=1
+  asset=TTBILL class=SUSPENSE wallet=null direction=DEBIT amount=1
+adjustmentHash: 0x4ffd28e209f40ba67d213a137a903197db7a5f356e0c568637bd8f2cee6dd25b
+$ sign with a wallet that lacks the issuer admin role (bob), then submit
+error: NotAuthorizedError: recovered signer 0x63e98AB0C894EEBb154707c1BAE0F6CA010054eE does not hold ISSUER_ADMIN_ROLE in RoleRegistry 0xafc39aD249863313eD97E62b357DeAdCdab1d75a on chain 5042002 (a signature by the issuer over different typed data also recovers to another address: print the typed data again and sign that)
+$ sign with the issuer admin wallet, then submit
+mode: 1 reversal(s): no MATCH snapshot follows BREAK 2: the gate stays CLOSED until the next reconcile returns MATCH
+reversal 1: reverses entry 5 (memo "simulate-break")
+resolve-break: resolution 1 for snapshot 2 signed by 0x383E3a17781C7892ea2Cb955745dCf7AA63957B4 (ISSUER_ADMIN_ROLE); reversing entry 7
+$ runner gate
+gate: CLOSED — latest snapshot is BREAK (id 2, block 75187880)
+(exit 2)
+$ runner run
+sync: indexed blocks 75187881..75187936 in 1 batch(es), 0 journal entries
+reconcile: MATCH at block 75187936 (snapshot 3)
+(exit 0)
+$ runner gate
+gate: OPEN
+(exit 0)

@@ -477,7 +477,7 @@ gate: OPEN""")
         "differs.",
     ])
     para("What was not verified: the 10,000-run invariant profile was last run during its own task, not at the "
-         "end. The GitHub workflows have not run on GitHub unless section 11 says otherwise. No test covers a "
+         "end. The scheduled reconcile workflow has never run on GitHub. No test covers a "
          "dishonest RPC endpoint.")
 
     # 10
@@ -577,6 +577,8 @@ gate: OPEN""")
         "**No corrective adjustment tool.** `resolve-break` reverses manual entries or attests that a later "
         "MATCH cured a break. A real missed log needs a hand-written, reviewed adjustment.",
         "**Scheduling.** GitHub's cron is best effort. That is why staleness closes the gate.",
+        "**The settlement path was not rehearsed before going live.** A local fork of Arc cannot execute USDC "
+        "transfers, so the first real settlement was also the first test of that path on Arc. It succeeded.",
         "**Not built.** The HTTP API, the operations console, the threat model and the runbook from the "
         "original specification. The runner is a command line.",
         "**The name.** Plumbline has not been through a trademark search.",
