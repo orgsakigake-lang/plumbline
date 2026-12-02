@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plumbline: settlement that stops when the books stop being true</title>
+<meta name="description" content="A delivery-versus-payment rail for a tokenised Treasury bill that checks its own ledger against the chain and closes the gate when they disagree. Proof of concept on Arc Testnet.">
+<link rel="icon" type="image/svg+xml" href="assets/mark.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+
+<p class="status-bar">Proof of concept. Unaudited. Arc Testnet only. The demo token is unbacked.</p>
+
+<header class="top">
+  <a class="brand" href="#" aria-label="Plumbline home">
+    <img src="assets/mark.svg" alt="" width="28" height="28">
+    <span>Plumbline</span>
+  </a>
+  <nav aria-label="Sections">
+    <a href="#parts">How it holds</a>
+    <a href="#gate">The gate</a>
+    <a href="#testnet">On testnet</a>
+    <a href="#operate">Operate it</a>
+    <a href="#limits">Limits</a>
+  </nav>
+</header>
+
+<main>
+
+<section class="hero">
+  <h1>Settlement that stops when the books stop being true.</h1>
+  <p class="lede">Plumbline is a delivery-versus-payment rail for a tokenised Treasury bill. It checks its own ledger against the chain at an exact block. When the two disagree, the gate closes, and it stays closed until the issuer signs for the correction and a fresh check agrees.</p>
+
+  <div class="sim" id="sim" data-state="match" aria-labelledby="sim-title">
+    <h2 id="sim-title" class="sim-title">Try to get a false entry past it</h2>
+    <p class="sim-note">This replays the output of the project's own demo script. Nothing here touches a chain.</p>
+
+    <div class="sim-stage">
+      <div class="side chain">
+        <p class="side-name">Chain</p>
+        <p class="side-what">alice's tTBILL, read at block 14</p>
+        <p class="amount" id="chain-amt">999000000000</p>
+      </div>
+      <div class="line" aria-hidden="true">
+        <svg viewBox="0 0 40 150" width="40" height="150">
+          <path class="string" d="M20 0v112"/>
+          <path class="cap" d="M14 112h12v4H14z"/>
+          <path class="bob" d="M11 118h18v7L20 146 11 125z"/>
+        </svg>
+      </div>
+      <div class="side ledger">
+        <p class="side-name">Ledger</p>
+        <p class="side-what">alice's tTBILL, as of block 14</p>
+        <p class="amount" id="ledger-amt">999000000000</p>
+      </div>
+    </div>
+
+    <p class="gate" id="gate" role="status" aria-live="polite"><strong>Gate open</strong><span>Latest check is a MATCH at block 14.</span></p>
+
+    <div class="sim-actions">
+      <button type="button" data-act="break">Post a false entry</button>
+      <button type="button" data-act="reconcile">Reconcile</button>
+      <button type="button" data-act="outsider">Sign as an outsider</button>
+      <button type="button" data-act="issuer">Sign as issuer admin</button>
+      <button type="button" class="quiet" data-act="reset">Start over</button>
+    </div>
+
+    <pre class="term" id="term" tabindex="0" aria-label="Runner output">$ pnpm runner run
+sync: indexed blocks 1..14 in 1 batch(es), 3 journal entries
+reconcile: MATCH at block 14 (snapshot 1)
+$ pnpm runner gate
+gate: OPEN</pre>
+  </div>
+</section>
+
+<section id="parts" class="band">
+  <h2>Three parts, and what each one refuses</h2>
+  <div class="parts">
+    <article>
+      <h3>Contracts</h3>
+      <p>A permissioned token and a settlement contract that swaps it for USDC in one transaction. Both legs happen or neither does.</p>
+      <ul>
+        <li>Refuses a transfer to a wallet that is not a verified investor.</li>
+        <li>Refuses a trade unless both parties signed the same ticket.</li>
+        <li>Refuses a single key that can mint, freeze and administer: those are three roles.</li>
+      </ul>
+    </article>
+    <article>
+      <h3>Ledger</h3>
+      <p>A double-entry book of record in PostgreSQL. Amounts are exact integers. The rules are database triggers, so the application cannot skip them.</p>
+      <ul>
+        <li>Refuses UPDATE, DELETE and TRUNCATE on every financial table.</li>
+        <li>Refuses an entry whose debits and credits differ.</li>
+        <li>Refuses a manual entry dated past the last indexed block.</li>
+      </ul>
+    </article>
+    <article>
+      <h3>Runner</h3>
+      <p>Reads chain events into the ledger, then compares the ledger with the chain at one block and records the result.</p>
+      <ul>
+        <li>Refuses to book a transaction it cannot classify. It halts.</li>
+        <li>Refuses to reopen the gate on a signature alone.</li>
+        <li>Refuses a resolution signed by anyone the chain does not name as issuer admin.</li>
+      </ul>
+    </article>
+  </div>
+</section>
+
+<section id="gate" class="band two">
+  <div>
+    <h2>What closes the gate</h2>
+    <ul class="plain">
+      <li>The latest check found a difference between ledger and chain.</li>
+      <li>An earlier difference has not been signed for.</li>
+      <li>Someone wrote a manual entry after the last matching check.</li>
+      <li>The indexer failed, or the last matching check is too old.</li>
+      <li>There has never been a check.</li>
+    </ul>
+  </div>
+  <div>
+    <h2>What reopens it</h2>
+    <p>A signature from the address that holds the issuer admin role on-chain, over a message that commits to the exact reversing entries. Then a new check that finds ledger and chain equal.</p>
+    <p>Both are needed. The correction is a new entry; the original stays in the journal with its reversal beside it.</p>
+  </div>
+</section>
+
+<section id="testnet" class="band">
+  <h2>On Arc Testnet</h2>
+  <p class="lead-in" id="deploy-intro">The contracts are not deployed yet. This section fills in from the deployment record once they are.</p>
+  <div class="table-wrap">
+    <table id="deploy-table" hidden>
+      <thead><tr><th scope="col">Contract</th><th scope="col">Address</th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+  <dl class="facts" id="deploy-facts" hidden></dl>
+</section>
+
+<section id="operate" class="band">
+  <h2>Operate it</h2>
+  <p class="lead-in">Seven wallets, one job each. The deployer ends up with no power at all, and the deployment check fails if it holds any role.</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th scope="col">Wallet</th><th scope="col">What it can do</th><th scope="col">What it cannot do</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Deployer</th><td>Deploy the contracts once.</td><td>Anything afterwards.</td></tr>
+        <tr><th scope="row">Admin</th><td>Grant roles and change compliance modules, through a timelock.</td><td>Act without the delay. Mint, freeze or settle.</td></tr>
+        <tr><th scope="row">Issuer admin</th><td>Mint and burn. Unpause. Sign ledger resolutions.</td><td>Register investors or force a transfer.</td></tr>
+        <tr><th scope="row">Transfer agent</th><td>Submit signed trades. Force a transfer or recover a lost wallet.</td><td>Mint, or settle without both signatures.</td></tr>
+        <tr><th scope="row">Compliance officer</th><td>Register investors. Freeze, pause, and revoke the two roles above at once.</td><td>Move, mint or burn tokens. Unpause.</td></tr>
+        <tr><th scope="row">Investors (two)</th><td>Hold, approve and sign their own trades.</td><td>Receive tokens before being verified.</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <ol class="steps">
+    <li><h3>Create the wallets</h3><p>Keys are generated straight into an encrypted keystore. No key is displayed or typed.</p><pre>scripts/testnet.sh wallets</pre></li>
+    <li><h3>Fund them</h3><p>Request testnet USDC for the funder wallet from Circle's faucet. USDC is the gas asset on Arc. The script shares it out.</p><pre>scripts/testnet.sh fund</pre></li>
+    <li><h3>Deploy, then verify</h3><p>Deployment writes a pending record. A second, read-only pass checks the live wiring and only then writes the real one.</p><pre>scripts/testnet.sh deploy</pre></li>
+    <li><h3>Onboard investors and settle one trade</h3><p>The officer registers both investors, the issuer mints, both investors sign one ticket and the agent submits it.</p><pre>scripts/testnet.sh seed
+scripts/testnet.sh trade</pre></li>
+    <li><h3>Index, reconcile, read the gate</h3><p>The first MATCH is the moment the ledger is known to be true to the chain.</p><pre>pnpm runner run
+pnpm runner gate</pre></li>
+  </ol>
+</section>
+
+<section id="limits" class="band two">
+  <div>
+    <h2>What this is not</h2>
+    <ul class="plain">
+      <li>It is not audited. Nobody independent has reviewed the contracts.</li>
+      <li>It is not on mainnet, and the checklist refuses to take it there.</li>
+      <li>The token is not backed, redeemable or offered to anyone.</li>
+      <li>The database credential is a trust root: whoever holds it can write any row the triggers allow.</li>
+      <li>There is no API or operations console yet. The runner is a command line.</li>
+    </ul>
+  </div>
+  <div>
+    <h2>What has been checked</h2>
+    <p>525 automated tests across contracts, ledger and runner, including a fork test against Arc Testnet. Two static analysers on the contracts. One command runs the whole story locally and must end on <code>gate: OPEN</code>.</p>
+    <p>The technical review covers the design decisions, the three gaps found late and how each was closed.</p>
+    <p><a class="doc" href="plumbline-technical-review.pdf">Read the technical review (PDF)</a></p>
+  </div>
+</section>
+
+</main>
+
+<footer>
+  <p><img src="assets/mark.svg" alt="" width="18" height="18"> Plumbline is an unaudited reference implementation. It is not affiliated with Circle, Arc or any financial institution.</p>
+</footer>
+
+<script src="assets/deployment.js"></script>
+<script src="assets/site.js"></script>
+</body>
+</html>

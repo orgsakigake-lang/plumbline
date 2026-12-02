@@ -1,4 +1,11 @@
-# Arc Treasury DvP Rail
+# Plumbline
+
+*Settlement that stops when the books stop being true.* (Repository and package names keep the working title, Arc Treasury DvP Rail.)
+
+- Landing page: [`site/`](site/index.html) (static; `python3 -m http.server -d site` to view locally)
+- Technical review: [`docs/plumbline-technical-review.pdf`](docs/plumbline-technical-review.pdf), built by `python3 docs/review/build_review.py`
+- Brand sheet and logo: [`brand/`](brand/BRAND.md)
+- Operator onboarding on Arc Testnet: [`scripts/testnet.sh`](scripts/testnet.sh) (wallets, fund, deploy, seed, trade), the scripted form of [`docs/TESTNET_CHECKLIST.md`](docs/TESTNET_CHECKLIST.md)
 
 A reference implementation of a permissioned tokenized-security rail on Circle's Arc: an ERC-3643-style token (tTBILL), atomic delivery-versus-payment against USDC, an append-only double-entry book of record in PostgreSQL, and a reconciler that halts operations when chain and ledger disagree.
 
