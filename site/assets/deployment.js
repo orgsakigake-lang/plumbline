@@ -64,6 +64,10 @@ window.PLUMBLINE_DEPLOYMENT = {
     [
       "MATCH after resolution",
       "block 75187936, snapshot 3, gate open"
+    ],
+    [
+      "Hourly reconcile",
+      "running on GitHub Actions against a hosted ledger; first run MATCH at block 75197337"
     ]
   ]
 }

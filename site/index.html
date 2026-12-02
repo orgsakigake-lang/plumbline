@@ -178,7 +178,7 @@ pnpm runner gate</pre></li>
       <li>The token is not backed, redeemable or offered to anyone.</li>
       <li>The database credential is a trust root: whoever holds it can write any row the triggers allow.</li>
       <li>There is no API or operations console yet. The runner is a command line.</li>
-      <li>The reconcile is not running on a schedule yet. The checks shown here were run by hand against a local database.</li>
+      <li>The hourly reconcile depends on GitHub's best-effort scheduler. If it runs late, the gate reads closed.</li>
     </ul>
   </div>
   <div>

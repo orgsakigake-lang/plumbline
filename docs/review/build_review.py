@@ -229,7 +229,7 @@ def content() -> None:
          "and the local demo run."],
         ["Static analysis", "Slither (fails on any finding) and Aderyn 0.6.8 (pinned source build)",
          "Two independent detector sets. Every finding is fixed or triaged in writing."],
-        ["Ledger", "PostgreSQL 16, plain SQL migrations, PL/pgSQL triggers",
+        ["Ledger", "PostgreSQL (16 in tests, 18 hosted), plain SQL migrations, PL/pgSQL triggers",
          "Constraint triggers, advisory locks and transactional DDL let the database itself enforce the "
          "accounting rules."],
         ["Database drivers", "node-postgres locally and in CI; Neon serverless driver over WebSocket when hosted",
@@ -477,7 +477,7 @@ gate: OPEN""")
         "differs.",
     ])
     para("What was not verified: the 10,000-run invariant profile was last run during its own task, not at the "
-         "end. The scheduled reconcile workflow has never run on GitHub. No test covers a "
+         "end. The scheduled reconcile workflow has run once on GitHub, by manual trigger; its hourly schedule has not been observed over time. No test covers a "
          "dishonest RPC endpoint.")
 
     # 10
