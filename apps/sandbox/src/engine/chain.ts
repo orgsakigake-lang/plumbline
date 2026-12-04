@@ -6,6 +6,9 @@ import {
   custom,
   defineChain,
   getAddress,
+  numberToHex,
+  BaseError,
+  ContractFunctionRevertedError,
   type Abi,
   type Address,
   type Hex,
@@ -23,8 +26,10 @@ export class GenesisReplayError extends Error {
   constructor(
     readonly expected: bigint,
     readonly actual: bigint,
+    detail?: string,
+    options?: { cause?: unknown },
   ) {
-    super(`genesis replay: expected block ${expected}, chain is at ${actual}`);
+    super(detail ?? `genesis replay: expected block ${expected}, chain is at ${actual}`, options);
   }
 }
 
@@ -34,8 +39,9 @@ export class ChainRevertError extends Error {
     readonly errorName: string | null,
     readonly txHash: Hex,
     message?: string,
+    options?: { cause?: unknown },
   ) {
-    super(message ?? `transaction reverted${errorName ? `: ${errorName}` : ''}`);
+    super(message ?? `transaction reverted${errorName ? `: ${errorName}` : ''}`, options);
   }
 }
 
@@ -97,10 +103,28 @@ export async function bootChain(g: Genesis): Promise<SandboxChain> {
   for (const address of g.fundedAccounts) await tevm.tevmSetAccount({ address, balance: 10n ** 24n });
   await tevm.tevmSetAccount({ address: MULTICALL3, deployedBytecode: g.multicall3Code });
   for (const b of g.blocks) {
-    for (const raw of b.rawTransactions) await tevm.request({ method: 'eth_sendRawTransaction', params: [raw] } as never);
-    await tevm.tevmMine({ blockCount: 1 });
+    const hashes: Hex[] = [];
+    for (const raw of b.rawTransactions) {
+      try {
+        hashes.push((await tevm.request({ method: 'eth_sendRawTransaction', params: [raw] } as never)) as Hex);
+      } catch (e) {
+        throw new GenesisReplayError(b.number, await tevm.getBlockNumber(), `genesis replay: block ${b.number} transaction was rejected`, { cause: e });
+      }
+    }
+    // Recorded timestamps repeat within a run (Anvil), but tevm needs strictly increasing ones and bumps by one.
+    // So a replayed block's timestamp is the recorded one or slightly later, never earlier.
+    await tevm.request({ method: 'anvil_setNextBlockTimestamp', params: [numberToHex(b.timestamp)] } as never);
+    try {
+      await tevm.tevmMine({ blockCount: 1 });
+    } catch (e) {
+      throw new GenesisReplayError(b.number, await tevm.getBlockNumber(), `genesis replay: mining block ${b.number} failed`, { cause: e });
+    }
     const actual = await tevm.getBlockNumber();
     if (actual !== b.number) throw new GenesisReplayError(b.number, actual);
+    for (const h of hashes) {
+      const rc = await tevm.getTransactionReceipt({ hash: h });
+      if (rc.status !== 'success') throw new GenesisReplayError(b.number, actual, `tx ${h} in block ${b.number} did not succeed`);
+    }
   }
 
   const transport = sandboxTransport(tevm);
@@ -119,16 +143,19 @@ export async function bootChain(g: Genesis): Promise<SandboxChain> {
     try {
       await client.simulateContract(req);
     } catch (e) {
-      const name = (e as { cause?: { data?: { errorName?: string } } }).cause?.data?.errorName ?? null;
-      throw new ChainRevertError(name, '0x', `${call.functionName} reverted${name ? `: ${name}` : ''}`);
+      // Only a contract revert becomes ChainRevertError; RPC, transport and encoding errors pass through untouched.
+      const reverted = e instanceof BaseError ? e.walk((x) => x instanceof ContractFunctionRevertedError) : null;
+      if (!(reverted instanceof ContractFunctionRevertedError)) throw e;
+      const name = reverted.data?.errorName ?? null;
+      throw new ChainRevertError(name, '0x', `${call.functionName} reverted${name ? `: ${name}` : ''}`, { cause: e });
     }
     const estimate = await client.estimateContractGas(req);
     const pending = await client.getTransactionCount({ address: account.address, blockTag: 'pending' });
     const queued = nextNonce.get(account.address) ?? 0;
     const nonce = pending > queued ? pending : queued;
-    nextNonce.set(account.address, nonce + 1);
     const wallet = createWalletClient({ account, chain: sandboxChain, transport });
     const hash = await wallet.writeContract({ ...call, nonce, gas: (estimate * 3n) / 2n } as never);
+    nextNonce.set(account.address, nonce + 1); // only after the send succeeded: a failed send leaves no gap
     if (opts.mine === false) return hash;
     await mine(1);
     const rc = await client.getTransactionReceipt({ hash });
