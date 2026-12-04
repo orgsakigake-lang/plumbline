@@ -1,8 +1,6 @@
 // Loaded on "Start the sandbox": starts the worker, builds the panels and wires every action.
-import { GateClosedError, TradeInputError } from './engine/errors.js';
-import type { ActionLine, ActionResult } from './engine/sandbox.js';
 import type { Stage } from './worker/messages.js';
-import { startSandbox } from './worker/client.js';
+import { GateClosedError, startSandbox, TradeInputError, type ActionLine, type ActionResult } from './worker/client.js';
 import * as actions from './ui/actions.js';
 import * as balances from './ui/balances.js';
 import { h } from './ui/dom.js';
@@ -87,6 +85,10 @@ export async function runApp(root: HTMLElement, onProgress: (stage: Stage) => vo
     });
   const mintAlice = () => act('Issuer · Mint 1,000,000 tTBILL to Alice', () => sandbox.mint('alice', 1_000_000n * E6));
 
+  const first = await sandbox.view();
+  // One past the runner's staleness limit: the least that closes the gate as stale.
+  const staleBlocks = (first.maxStalenessBlocks + 1n).toString(10);
+
   tour.mount(left, [
     { button: 'Compliance officer · Register Alice and Bob', text: 'The token only moves between verified investors, so both are registered first.', run: registerBoth },
     { button: 'Issuer · Mint 1,000,000 tTBILL to Alice', text: 'The issuer creates the unbacked demo token in Alice’s wallet.', run: mintAlice },
@@ -101,7 +103,7 @@ export async function runApp(root: HTMLElement, onProgress: (stage: Stage) => vo
     { button: 'Operator · Check after the reversal', text: 'MATCH: the gate opens and trading works again.', run: check },
   ]);
 
-  actions.mount(centre, {
+  actions.mount(centre, { staleBlocks, limit: first.maxStalenessBlocks.toString(10) }, {
     registerKyc: (who) => void act(`Compliance officer · Register ${name(who)}`, () => sandbox.registerKyc(who)),
     mintAlice: () => void mintAlice(),
     trade: (t) => void trade(t),
@@ -110,7 +112,7 @@ export async function runApp(root: HTMLElement, onProgress: (stage: Stage) => vo
     breakBooks: () => void breakBooks(),
     sign: (as) => void sign(as),
     tamper: () => void act('Database user · Try to tamper', () => sandbox.tamper()),
-    letTimePass: () => void act('Time · Let 101 blocks pass', () => sandbox.letTimePass(), 'Working: mining 101 blocks, about 5 seconds…'),
+    letTimePass: () => void act(`Time · Let ${staleBlocks} blocks pass`, () => sandbox.letTimePass(), `Working: mining ${staleBlocks} blocks, about 5 seconds…`),
     reset: () =>
       void act(
         'Sandbox · Reset',
@@ -129,7 +131,7 @@ export async function runApp(root: HTMLElement, onProgress: (stage: Stage) => vo
   snapshots.mount(right);
   log.mount(bottom);
 
-  render(await sandbox.view());
+  render(first);
   log.append([ok('sandbox ready: a private chain and ledger in this tab; unbacked token, test keys')]);
   root.replaceChildren(app);
 }

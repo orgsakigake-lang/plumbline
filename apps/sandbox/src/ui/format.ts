@@ -2,15 +2,18 @@
 
 export const DECIMALS = 6;
 const SCALE = 10n ** BigInt(DECIMALS);
+/** Asset codes as the ledger stores them, as the page names them. */
+export const ASSET_LABEL: Record<string, string> = { TTBILL: 'tTBILL', USDC: 'USDC', USDC_NATIVE: 'USDC (native)' };
 
 const group = (digits: string) => digits.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 
-/** 1234567890n -> "1,234.56789" (6 decimals, trailing zeros dropped). */
-export function formatAmount(v: bigint): string {
+/** 1234567890n -> "1,234.56789" (6 decimals by default, trailing zeros dropped). */
+export function formatAmount(v: bigint, decimals = DECIMALS): string {
+  const scale = 10n ** BigInt(decimals);
   const neg = v < 0n;
   const abs = neg ? -v : v;
-  const whole = group((abs / SCALE).toString(10));
-  const frac = (abs % SCALE).toString(10).padStart(DECIMALS, '0').replace(/0+$/, '');
+  const whole = group((abs / scale).toString(10));
+  const frac = decimals === 0 ? '' : (abs % scale).toString(10).padStart(decimals, '0').replace(/0+$/, '');
   return `${neg ? '-' : ''}${whole}${frac === '' ? '' : `.${frac}`}`;
 }
 

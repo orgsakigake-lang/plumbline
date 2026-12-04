@@ -60,9 +60,14 @@ test('full tour', async ({ page }) => {
   await expect(balanceRow(page, 'Alice')).toHaveClass(/mismatch/);
   await expect(balanceRow(page, 'Alice')).toContainText('differs by 1');
   await expect(balanceRow(page, 'Bob')).not.toHaveClass(/mismatch/);
+  // The BREAK's diff names Alice and reads in tTBILL, as the balance table does.
+  const breakRow = page.getByTestId('snapshots').getByRole('row').filter({ hasText: 'BREAK' }).first();
+  await expect(breakRow).toContainText('Alice balance: chain 999,000, ledger 998,999.999999');
+  await expect(page.getByTestId('journal').locator('.sb-entry').first()).toContainText('SUSPENSE 0.000001 tTBILL');
 
   if (process.env.SCREENSHOTS) {
     const dir = process.env.SCREENSHOTS;
+    await page.evaluate(() => window.scrollTo(0, 0));
     await page.setViewportSize({ width: 1440, height: 1000 });
     await page.screenshot({ path: `${dir}/task-7-wide.png`, fullPage: true });
     await page.setViewportSize({ width: 390, height: 844 });
@@ -134,7 +139,7 @@ test('extra actions: tamper, Carol, time, reset', async ({ page }) => {
   await action('Settlement agent · Trade with Carol');
   await expect(log(page)).toContainText('refused by the chain');
 
-  await action('Time · Let 101 blocks pass');
+  await action('Time · Let 101 blocks pass'); // maxStalenessBlocks (100) + 1, from the engine's config
   await expect(gateState(page)).toHaveText('CLOSED');
   await expect(gateReason(page)).toContainText('stale: last MATCH at block');
 

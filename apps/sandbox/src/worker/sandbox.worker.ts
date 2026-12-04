@@ -3,6 +3,7 @@
 import snapshotUrl from '../generated/ledger-snapshot.tar.gz?url';
 import { createSandbox } from '../engine/sandbox.js';
 import { serve } from './rpc.js';
+import { snapshotBlob } from './snapshot-blob.js';
 import type { WorkerMessage } from './messages.js';
 
 const post = (m: WorkerMessage) => self.postMessage(m);
@@ -10,7 +11,7 @@ const post = (m: WorkerMessage) => self.postMessage(m);
 const loadSnapshot = async (): Promise<Blob> => {
   const r = await fetch(snapshotUrl);
   if (!r.ok) throw new Error(`ledger snapshot: HTTP ${r.status}`);
-  return r.blob();
+  return snapshotBlob(new Uint8Array(await r.arrayBuffer()));
 };
 
 post({ type: 'progress', stage: 'loading' });

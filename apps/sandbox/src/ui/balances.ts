@@ -1,4 +1,4 @@
-import type { SandboxView } from '../engine/view.js';
+import type { SandboxView } from '../worker/client.js';
 import { h, panel } from './dom.js';
 import { formatAmount, NAMES, shortAddr } from './format.js';
 

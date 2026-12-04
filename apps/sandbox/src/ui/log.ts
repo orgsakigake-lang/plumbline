@@ -1,9 +1,9 @@
-import type { ActionLine } from '../engine/sandbox.js';
+import type { ActionLine } from '../worker/client.js';
 import { h } from './dom.js';
 
 const CLASS: Record<ActionLine['kind'], string> = { cmd: 'cmd', out: '', ok: 'good', err: 'bad' };
 
-const term = h('pre', { class: 'term sb-log', 'data-testid': 'log', tabindex: '0', 'aria-label': 'Activity log', 'aria-live': 'polite' });
+const term = h('pre', { class: 'term sb-log', 'data-testid': 'log', tabindex: '0', 'aria-label': 'Activity log' });
 
 export function mount(parent: HTMLElement): void {
   parent.append(

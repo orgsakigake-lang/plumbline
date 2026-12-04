@@ -116,12 +116,25 @@ describe('sandbox engine', () => {
       expect(v.gate).toEqual({ open: true, reason: null });
       const manual = v.journal.filter((e) => e.source === 'MANUAL').reverse();
       expect(manual).toEqual([
-        { entryId: adjustment.entryId, source: 'MANUAL', memo: 'simulate-break', postings: 'HOLDER_AVAILABLE:DEBIT:1,SUSPENSE:CREDIT:1' },
+        {
+          entryId: adjustment.entryId,
+          source: 'MANUAL',
+          memo: 'simulate-break',
+          postings: 'HOLDER_AVAILABLE:DEBIT:1,SUSPENSE:CREDIT:1',
+          lines: [
+            { cls: 'HOLDER_AVAILABLE', direction: 'DEBIT', amount: '1', asset: 'TTBILL', decimals: 6 },
+            { cls: 'SUSPENSE', direction: 'CREDIT', amount: '1', asset: 'TTBILL', decimals: 6 },
+          ],
+        },
         {
           entryId: expect.any(String) as unknown as string,
           source: 'MANUAL',
           memo: expect.stringContaining(`reverses entry ${adjustment.entryId}`) as unknown as string,
           postings: 'HOLDER_AVAILABLE:CREDIT:1,SUSPENSE:DEBIT:1',
+          lines: [
+            { cls: 'HOLDER_AVAILABLE', direction: 'CREDIT', amount: '1', asset: 'TTBILL', decimals: 6 },
+            { cls: 'SUSPENSE', direction: 'DEBIT', amount: '1', asset: 'TTBILL', decimals: 6 },
+          ],
         },
       ]);
     });
@@ -135,6 +148,7 @@ describe('sandbox engine', () => {
       const v = await s.view();
       expect(v.head).toBe(before.head + 101n);
       expect(v.gate).toEqual({ open: false, reason: `stale: last MATCH at block ${matchBlock}, head ${v.head}, limit 100 blocks` });
+      expect(v.maxStalenessBlocks).toBe(100n);
     });
   });
 

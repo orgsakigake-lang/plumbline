@@ -1,4 +1,4 @@
-import type { SandboxView } from '../engine/view.js';
+import type { SandboxView } from '../worker/client.js';
 import { h, panel } from './dom.js';
 
 const state = h('strong', { 'data-testid': 'gate-state' }, '…');

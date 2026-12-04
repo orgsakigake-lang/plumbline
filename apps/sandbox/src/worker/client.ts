@@ -2,6 +2,13 @@ import type { Sandbox } from '../engine/sandbox.js';
 import type { Stage, WorkerMessage } from './messages.js';
 import { connect, type Remote } from './rpc.js';
 
+// Page code imports the engine only through here: the errors the RPC rebuilds, and types.
+export { GateClosedError, TradeInputError } from '../engine/errors.js';
+export type { ActionLine, ActionResult, Sandbox, SandboxView } from '../engine/sandbox.js';
+export type { JournalLine } from '../engine/view.js';
+export type { Who } from '../engine/accounts.js';
+export type { Remote } from './rpc.js';
+
 /**
  * Starts the sandbox worker. Resolves once it is ready; rejects with the boot error's message, or if the
  * worker itself fails before then.

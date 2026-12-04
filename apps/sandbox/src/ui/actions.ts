@@ -1,4 +1,4 @@
-import type { Who } from '../engine/accounts.js';
+import type { Who } from '../worker/client.js';
 import { h, panel } from './dom.js';
 import { parseAmount } from './format.js';
 
@@ -69,7 +69,14 @@ function tradeForm(onTrade: (t: Trade) => void): HTMLFormElement {
   return form;
 }
 
-export function mount(parent: HTMLElement, a: ActionHandlers): void {
+/** From the engine's config (SandboxView.maxStalenessBlocks), so the labels follow it. */
+export interface ActionLabels {
+  /** Blocks "Let time pass" mines: the staleness limit plus one. */
+  staleBlocks: string;
+  limit: string;
+}
+
+export function mount(parent: HTMLElement, labels: ActionLabels, a: ActionHandlers): void {
   parent.append(
     panel(
       'actions',
@@ -86,7 +93,7 @@ export function mount(parent: HTMLElement, a: ActionHandlers): void {
       group('Operator', 'Runs the runner: sync the chain into the ledger, then reconcile the two.', button('Operator · Run a check', a.runCheck), button('Operator · Break the books (1 base unit off Alice)', a.breakBooks)),
       group('Outsider', 'Holds no role on the chain.', button('Outsider · Sign the resolution', () => a.sign('outsider'))),
       group('Anyone with database access', 'Tries to rewrite history in the ledger.', button('Database user · Try to tamper', a.tamper)),
-      group('The sandbox', 'Not a role: controls for this tab.', button('Time · Let 101 blocks pass', a.letTimePass, 'The gate closes when the last MATCH is more than 100 blocks old'), button('Sandbox · Reset', a.reset)),
+      group('The sandbox', 'Not a role: controls for this tab.', button(`Time · Let ${labels.staleBlocks} blocks pass`, a.letTimePass, `The gate closes when the last MATCH is more than ${labels.limit} blocks old`), button('Sandbox · Reset', a.reset)),
     ),
   );
 }
