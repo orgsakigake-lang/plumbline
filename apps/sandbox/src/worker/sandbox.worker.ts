@@ -14,10 +14,10 @@ const loadSnapshot = async (): Promise<Blob> => {
 };
 
 post({ type: 'progress', stage: 'loading' });
-createSandbox({ loadSnapshot, onProgress: (stage) => post({ type: 'progress', stage }) }).then(
-  (sandbox) => {
-    serve(self, sandbox);
-    post({ type: 'progress', stage: 'ready' });
-  },
-  (e: unknown) => post({ type: 'boot-error', message: e instanceof Error ? e.message : String(e) }),
-);
+try {
+  const sandbox = await createSandbox({ loadSnapshot, onProgress: (stage) => post({ type: 'progress', stage }) });
+  serve(self, sandbox);
+  post({ type: 'progress', stage: 'ready' });
+} catch (e) {
+  post({ type: 'boot-error', message: e instanceof Error ? e.message : String(e) });
+}

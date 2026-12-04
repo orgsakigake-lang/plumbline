@@ -61,9 +61,13 @@ export function serve(port: MessagePortLike, target: object): void {
   port.start?.();
 }
 
-/** A proxy whose every method call is a request to the peer's `serve`. */
-export function connect<T extends object>(port: MessagePortLike): Remote<T> {
+/**
+ * A proxy whose every method call is a request to the peer's `serve`.
+ * `onDeath` receives a `fail` function: calling it rejects every pending call, and every later call, with that error.
+ */
+export function connect<T extends object>(port: MessagePortLike, onDeath?: (fail: (reason: Error) => void) => void): Remote<T> {
   let next = 0;
+  let dead: Error | null = null;
   const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
   port.addEventListener('message', (ev) => {
     const d: unknown = ev.data;
@@ -74,12 +78,18 @@ export function connect<T extends object>(port: MessagePortLike): Remote<T> {
     if (d.ok) p.resolve(d.value);
     else p.reject(fromWire(d.error));
   });
+  onDeath?.((reason) => {
+    dead ??= reason;
+    for (const p of pending.values()) p.reject(dead);
+    pending.clear();
+  });
   port.start?.();
   return new Proxy({} as Remote<T>, {
     get: (_t, method) => {
       if (typeof method !== 'string' || method === 'then') return undefined; // not thenable: `await remote` must not hang
       return (...args: unknown[]) =>
         new Promise((resolve, reject) => {
+          if (dead !== null) return reject(dead);
           const id = next++;
           pending.set(id, { resolve, reject });
           port.postMessage({ id, method, args } satisfies Request);

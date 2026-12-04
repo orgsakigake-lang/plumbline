@@ -24,7 +24,12 @@ export function startSandbox(onProgress: (stage: Stage) => void): Promise<Remote
       onProgress(m.stage);
       if (m.stage === 'ready') {
         settled = true;
-        resolve(connect<Sandbox>(worker));
+        resolve(
+          connect<Sandbox>(worker, (fail) =>
+            // After ready: a worker crash must fail pending and later calls, not hang them.
+            worker.addEventListener('error', (e) => fail(new Error(e.message || 'the sandbox worker died'))),
+          ),
+        );
       }
     });
     worker.addEventListener('error', (ev) => fail(ev.message || 'the sandbox worker failed to start'));

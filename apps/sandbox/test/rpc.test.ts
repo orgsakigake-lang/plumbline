@@ -46,4 +46,37 @@ describe('rpc', () => {
     expect(r).toEqual(['slow', 'fast', 'mid']);
     close();
   });
+
+  it('rejects an unknown method', async () => {
+    const { remote, close } = pair({ known: async () => 1 });
+    const e = await (remote as unknown as { nope(): Promise<void> }).nope().catch((x: unknown) => x);
+    expect((e as Error).message).toMatch(/unknown method nope/);
+    close();
+  });
+
+  it('carries a non-Error throw as a plain Error', async () => {
+    const { remote, close } = pair({
+      f: async () => {
+        throw 'just a string';
+      },
+    });
+    const e = (await remote.f().catch((x: unknown) => x)) as Error;
+    expect(e).toBeInstanceOf(Error);
+    expect(e.message).toBe('just a string');
+    close();
+  });
+
+  it('fails pending and later calls when the peer dies', async () => {
+    const { port1, port2 } = new MessageChannel();
+    serve(port1, { hang: () => new Promise<never>(() => {}) });
+    let die!: (e: Error) => void;
+    const remote = connect<{ hang(): Promise<never> }>(port2, (fail) => (die = fail));
+    const pending = remote.hang();
+    const settled = pending.catch((x: unknown) => x);
+    die(new Error('worker died'));
+    expect(((await settled) as Error).message).toBe('worker died');
+    expect(((await remote.hang().catch((x: unknown) => x)) as Error).message).toBe('worker died');
+    port1.close();
+    port2.close();
+  });
 });
