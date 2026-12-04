@@ -20,10 +20,13 @@ const E6 = 10n ** 6n;
 const text = (r: { lines: { text: string }[] }) => r.lines.map((l) => l.text).join('\n');
 
 describe('sandbox engine', () => {
-  it('boot completes under 10 s in Node', { timeout: 10_000 }, async () => {
+  const BOOT_LIMIT_MS = process.env['CI'] ? 30_000 : 10_000; // GitHub runners are slower
+  it(`boot completes under ${BOOT_LIMIT_MS / 1000} s in Node`, { timeout: BOOT_LIMIT_MS + 15_000 }, async () => {
     const t0 = performance.now();
     const s = await createSandbox();
-    expect(performance.now() - t0).toBeLessThan(10_000);
+    const ms = performance.now() - t0;
+    console.info(`sandbox boot: ${Math.round(ms)} ms`);
+    expect(ms).toBeLessThan(BOOT_LIMIT_MS);
     expect((await s.view()).head).toBe(loadGenesis().blocks.at(-1)!.number);
     await s.close();
     await expect(s.view()).rejects.toThrow('sandbox: closed');

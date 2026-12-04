@@ -17,11 +17,11 @@ const fallback = document.getElementById('fallback') as HTMLElement;
 const root = document.getElementById('app-root') as HTMLElement;
 
 /** Shown when the browser lacks WebAssembly or workers, or when the worker fails to boot. */
-function showFallback(detail?: string) {
+function showFallback(detail?: string, unsupported = false) {
   status.textContent = '';
   fallback.replaceChildren();
   const p = document.createElement('p');
-  p.textContent = "This browser can't run the sandbox. It needs WebAssembly and module workers. ";
+  p.textContent = unsupported ? "This browser can't run the sandbox. It needs WebAssembly and module workers. " : 'The sandbox failed to start. ';
   const a = document.createElement('a');
   a.href = '../#gate';
   a.textContent = 'Read how the gate works instead.';
@@ -38,7 +38,7 @@ function showFallback(detail?: string) {
 }
 
 start.addEventListener('click', async () => {
-  if (typeof WebAssembly === 'undefined' || typeof Worker === 'undefined') return showFallback();
+  if (typeof WebAssembly === 'undefined' || typeof Worker === 'undefined') return showFallback(undefined, true);
   start.disabled = true;
   status.textContent = 'Loading the sandbox code…';
   const t0 = Date.now();

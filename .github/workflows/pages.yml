@@ -4,7 +4,7 @@ name: pages
 on:
   push:
     branches: [main]
-    paths: ['site/**', 'apps/sandbox/**', 'packages/**', 'pnpm-lock.yaml', '.github/workflows/pages.yml']
+    paths: ['site/**', 'apps/sandbox/**', 'packages/**', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', 'tsconfig.base.json', '.github/workflows/pages.yml']
   workflow_dispatch:
 permissions:
   contents: read

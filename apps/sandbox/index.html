@@ -30,7 +30,7 @@
 <section class="sb-intro">
   <h1>Run the whole flow in your browser.</h1>
   <p class="lede">This sandbox starts a private chain and a private ledger in this tab, with the same contracts and the same runner as the project. Register investors, mint, trade, then break the books and watch the gate close until the issuer signs and a fresh check agrees.</p>
-  <p class="sim-note">The tTBILL token is unbacked. Every key is a public test key. Closing the tab throws everything away. The first start downloads about 20 MB and takes a few seconds.</p>
+  <p class="sim-note">The tTBILL token is unbacked. Every key is a public test key. Closing the tab throws everything away. The ledger migrations are applied at build time into a snapshot, and checked again at start. The first start downloads about 20 MB and takes a few seconds.</p>
 
   <div class="sb-boot" id="boot">
     <button type="button" id="start">Start the sandbox</button>

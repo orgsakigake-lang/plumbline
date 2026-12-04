@@ -41,7 +41,7 @@ What differs:
 - Anvil's public test keys are in the page. They guard nothing.
 - A download of about 20 MB on first start.
 
-Run it locally: `pnpm -F @arc-dvp/sandbox build`, then serve `site/` (for example `python3 -m http.server -d site`) and open `/sandbox/`, or use the dev server, `pnpm -F @arc-dvp/sandbox exec vite`. To regenerate the genesis after a contract change, run `pnpm sandbox:genesis` (needs Foundry); CI checks it with `--check`.
+Run it locally: `pnpm -F @arc-dvp/sandbox build`, then `pnpm -F @arc-dvp/sandbox preview` (the build's base is `/plumbline/sandbox/`, so serving `site/` directly does not work), or use the dev server, `pnpm -F @arc-dvp/sandbox exec vite`. To regenerate the genesis after a contract change, run `pnpm sandbox:genesis` (needs Foundry); CI checks it with `--check`.
 
 ## Run the demo
 

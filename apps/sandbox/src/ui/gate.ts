@@ -20,7 +20,7 @@ export function render(view: SandboxView): void {
   state.textContent = view.gate.open ? 'OPEN' : 'CLOSED';
   reason.textContent = view.gate.open
     ? `Trades may settle. Latest check: ${latest?.status ?? 'MATCH'} at block ${latest?.block ?? '?'}.`
-    : (view.gate.reason ?? 'closed');
+    : `${view.gate.reason ?? 'closed'}${(view.gate.reason ?? '').startsWith('stale:') ? ' Run a check to reopen it.' : ''}`;
   mini.dataset.state = badge.dataset.state;
   mini.textContent = `Gate ${state.textContent}${view.gate.open ? '' : `: ${reason.textContent}`}`;
   head.textContent = `Chain head: block ${view.head.toString(10)}. The gate is read from the ledger and the chain head before every trade.`;

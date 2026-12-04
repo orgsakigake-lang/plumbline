@@ -326,7 +326,9 @@ export async function createSandbox(opts: SandboxOptions = {}): Promise<Sandbox>
       mutex.run(async () => {
         const blocks = cfg.maxStalenessBlocks + 1n;
         await live().chain.mine(bigintToSafeNumber(blocks));
-        return { ok: true, lines: [cmd(`Time · Let ${blocks.toString(10)} blocks pass`), out(`chain head is now ${(await live().chain.head()).toString(10)}`), await gateResult()] };
+        const gl = await gateResult();
+        const hint = gl.kind === 'err' && gl.text.includes('stale:') ? [out('Run a check to reopen the gate.')] : [];
+        return { ok: true, lines: [cmd(`Time · Let ${blocks.toString(10)} blocks pass`), out(`chain head is now ${(await live().chain.head()).toString(10)}`), gl, ...hint] };
       }),
 
     view: () => mutex.run(() => readView({ ...live(), cfg })),

@@ -88,7 +88,7 @@ export function mount(parent: HTMLElement, labels: ActionLabels, a: ActionHandle
         'Settlement agent',
         'Settles a ticket both investors signed: tTBILL one way, USDC the other, in one transaction. Only while the gate is OPEN.',
         tradeForm(a.trade),
-        button('Settlement agent · Trade with Carol', a.tradeWithCarol, 'Carol is not KYC-verified: the token refuses her'),
+        button('Settlement agent · Trade with Carol', a.tradeWithCarol, 'Carol is not KYC-verified: the token refuses her. The test USDC for her side is minted first, so each try leaves her some'),
       ),
       group('Operator', 'Runs the runner: sync the chain into the ledger, then reconcile the two.', button('Operator · Run a check', a.runCheck), button('Operator · Break the books (1 base unit off Alice)', a.breakBooks)),
       group('Outsider', 'Holds no role on the chain.', button('Outsider · Sign the resolution', () => a.sign('outsider'))),

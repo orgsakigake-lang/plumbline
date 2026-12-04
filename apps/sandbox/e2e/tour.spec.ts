@@ -138,10 +138,13 @@ test('extra actions: tamper, Carol, time, reset', async ({ page }) => {
 
   await action('Settlement agent · Trade with Carol');
   await expect(log(page)).toContainText('refused by the chain');
+  await expect(log(page)).toContainText('NotVerified');
 
   await action('Time · Let 101 blocks pass'); // maxStalenessBlocks (100) + 1, from the engine's config
   await expect(gateState(page)).toHaveText('CLOSED');
   await expect(gateReason(page)).toContainText('stale: last MATCH at block');
+  await expect(gateReason(page)).toContainText('Run a check to reopen it.');
+  await expect(log(page)).toContainText('Run a check to reopen the gate.');
 
   await action('Sandbox · Reset');
   await expect(gateReason(page)).toContainText('no reconciliation yet');

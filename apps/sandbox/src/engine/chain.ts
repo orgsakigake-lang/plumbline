@@ -8,6 +8,7 @@ import {
   getAddress,
   numberToHex,
   BaseError,
+  decodeErrorResult,
   ContractFunctionRevertedError,
   type Abi,
   type Address,
@@ -134,6 +135,9 @@ export async function bootChain(g: Genesis): Promise<SandboxChain> {
     await tevm.tevmMine({ blockCount: n });
   };
 
+  // Every error any sandbox contract can raise, to name a revert that bubbled up through another contract.
+  const errorAbi: Abi = [...treasuryTokenAbi, ...identityRegistryAbi, ...atomicDvPSettlementAbi, ...g.mockUsdcAbi].filter((x) => x.type === 'error') as Abi;
+
   // Next nonce per account, so several unmined transactions from one account queue in order.
   const nextNonce = new Map<Address, number>();
 
@@ -146,7 +150,16 @@ export async function bootChain(g: Genesis): Promise<SandboxChain> {
       // Only a contract revert becomes ChainRevertError; RPC, transport and encoding errors pass through untouched.
       const reverted = e instanceof BaseError ? e.walk((x) => x instanceof ContractFunctionRevertedError) : null;
       if (!(reverted instanceof ContractFunctionRevertedError)) throw e;
-      const name = reverted.data?.errorName ?? null;
+      // viem decodes only against the call's own ABI; a revert bubbled from another contract (the token's
+      // NotVerified out of settle's transferFrom) needs the errors of every contract in the sandbox.
+      let name = reverted.data?.errorName ?? null;
+      if (name === null && reverted.raw !== undefined && reverted.raw !== '0x') {
+        try {
+          name = decodeErrorResult({ abi: errorAbi, data: reverted.raw }).errorName;
+        } catch {
+          // unknown selector: leave the name null
+        }
+      }
       throw new ChainRevertError(name, '0x', `${call.functionName} reverted${name ? `: ${name}` : ''}`, { cause: e });
     }
     const estimate = await client.estimateContractGas(req);

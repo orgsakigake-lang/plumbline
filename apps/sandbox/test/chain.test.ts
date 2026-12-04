@@ -38,6 +38,18 @@ describe('sandbox chain', { timeout: 60_000 }, () => {
     expect(await chain.usdcBalanceOf(alice.address)).toBe(995n * E6);
   });
 
+  it('a settle that reverts in the token names the token error', async () => {
+    const chain = await bootChain(loadGenesis());
+    const { alice } = ACCOUNTS;
+    await chain.registerIdentity(alice.address);
+    await chain.mint(alice.address, 1_000n * E6);
+    const err = await chain.settle({ seller: 'alice', buyer: 'carol', tokenAmount: E6, usdcAmount: E6 }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ChainRevertError);
+    expect((err as ChainRevertError).errorName).toBe('NotVerified');
+    expect((err as ChainRevertError).message).toContain(`settle reverted: NotVerified`);
+    
+  });
+
   it('unverified holder is refused', async () => {
     const chain = await bootChain(loadGenesis());
     const err = await chain.mint(ACCOUNTS.carol.address, 1n).catch((e: unknown) => e);
