@@ -36,9 +36,11 @@
   <h1>Settlement that stops when the books stop being true.</h1>
   <p class="lede">Plumbline is a delivery-versus-payment rail for a tokenised Treasury bill. It checks its own ledger against the chain at an exact block. When the two disagree, the gate closes, and it stays closed until the issuer signs for the correction and a fresh check agrees.</p>
 
+  <p class="cta"><a class="cta-link" href="sandbox/">Try it yourself: run the whole flow in your browser</a></p>
+
   <div class="sim" id="sim" data-state="match" aria-labelledby="sim-title">
     <h2 id="sim-title" class="sim-title">Try to get a false entry past it</h2>
-    <p class="sim-note">This replays the output of the project's own demo script. Nothing here touches a chain.</p>
+    <p class="sim-note">This is a replay of a recorded run of the project's own demo script. Nothing here touches a chain. <a href="sandbox/">Run the actual contracts and ledger in your browser</a>, on a test chain held in memory.</p>
 
     <div class="sim-stage">
       <div class="side chain">

@@ -1,0 +1,31 @@
+{
+  "name": "@arc-dvp/sandbox",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "snapshot": "tsx scripts/build-ledger-snapshot.ts",
+    "pretest": "tsx scripts/build-ledger-snapshot.ts",
+    "test": "vitest run",
+    "prebuild": "tsx scripts/build-ledger-snapshot.ts",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test:e2e": "playwright test",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@arc-dvp/core": "workspace:*",
+    "@arc-dvp/ledger": "workspace:*",
+    "@arc-dvp/runner": "workspace:*",
+    "@electric-sql/pglite": "0.6.1",
+    "buffer": "^6.0.3",
+    "tevm": "1.0.0-rc.151",
+    "viem": "^2.21.0",
+    "zod": "^4.1.11"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2",
+    "tsx": "^4.23.15",
+    "vite": "^7.3.8"
+  }
+}

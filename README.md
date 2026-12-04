@@ -3,6 +3,7 @@
 *Settlement that stops when the books stop being true.* (Repository and package names keep the working title, Arc Treasury DvP Rail.)
 
 - Landing page: [`site/`](site/index.html) (static; `python3 -m http.server -d site` to view locally)
+- Try it in the browser: [`apps/sandbox/`](apps/sandbox) (see [Try it in the browser](#try-it-in-the-browser)), served at `sandbox/` on the landing page
 - Technical review: [`docs/plumbline-technical-review.pdf`](docs/plumbline-technical-review.pdf), built by `python3 docs/review/build_review.py`
 - Brand sheet and logo: [`brand/`](brand/BRAND.md)
 - Operator onboarding on Arc Testnet: [`scripts/testnet.sh`](scripts/testnet.sh) (wallets, fund, deploy, seed, trade), the scripted form of [`docs/TESTNET_CHECKLIST.md`](docs/TESTNET_CHECKLIST.md)
@@ -22,6 +23,25 @@ A thin, end-to-end slice of a tokenized-security settlement rail:
 - **Indexer** (`packages/runner`, `sync`): reads the contracts' logs in block ranges and books each transaction as journal entries, one database transaction per range, under a per-chain advisory lock.
 - **Reconciler** (`reconcile`): at the latest indexed block B, compares total supply, every holder's balance and frozen amount, the settlement contract's positions and every settlement against the ledger as of B, and writes one `MATCH` / `BREAK` / `ERROR` snapshot.
 - **Gate** (`settlement_gate` view + `gate`): open only if the latest snapshot is `MATCH`, no `BREAK` is unresolved, no `MANUAL` journal entry is newer than the ledger that `MATCH` compared (`checks.ledgerHighWater`), and the last `MATCH` is recent enough. A failed sync writes an `ERROR` snapshot, which closes it. A `BREAK` is resolved only by an EIP-712 resolution signed by the on-chain `ISSUER_ADMIN_ROLE` holder.
+
+## Try it in the browser
+
+`apps/sandbox` runs the whole flow (deploy, seed, trade, reconcile, break, resolve) in a web page, with nothing to install and no server.
+
+What is real:
+
+- The contracts: the deployment is the real `Deploy.s.sol` run, recorded once as a genesis and replayed.
+- The ledger SQL: the migrations are applied at build time into a PGlite snapshot, then re-applied idempotently at boot.
+- The runner code: the same indexer, reconciler and gate code as the CLI.
+
+What differs:
+
+- An in-memory EVM ([tevm](https://github.com/evmts/tevm)) instead of Arc.
+- PGlite (Postgres compiled to WASM) instead of a Postgres server.
+- Anvil's public test keys are in the page. They guard nothing.
+- A download of about 20 MB on first start.
+
+Run it locally: `pnpm -F @arc-dvp/sandbox build`, then `pnpm -F @arc-dvp/sandbox preview` (the build's base is `/plumbline/sandbox/`, so serving `site/` directly does not work), or use the dev server, `pnpm -F @arc-dvp/sandbox exec vite`. To regenerate the genesis after a contract change, run `pnpm sandbox:genesis` (needs Foundry); CI checks it with `--check`.
 
 ## Run the demo
 

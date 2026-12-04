@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plumbline sandbox: the whole flow in your browser, unbacked token, test keys</title>
+<meta name="description" content="Run Plumbline's delivery-versus-payment flow in your own browser tab: a private chain and ledger, an unbacked demo token and public test keys. Nothing leaves the tab.">
+<link rel="icon" type="image/svg+xml" href="../../site/assets/mark.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+</head>
+<body>
+
+<p class="status-bar">Sandbox. The token is unbacked, the keys are public test keys, and the chain and the ledger exist only in this tab.</p>
+
+<header class="top">
+  <a class="brand" href="../" aria-label="Plumbline home">
+    <img src="../../site/assets/mark.svg" alt="" width="28" height="28">
+    <span>Plumbline</span>
+  </a>
+  <nav aria-label="Sections">
+    <a href="../#gate">The gate</a>
+    <a href="../#parts">How it holds</a>
+    <a href="https://github.com/orgsakigake-lang/plumbline">Source</a>
+  </nav>
+</header>
+
+<main>
+<section class="sb-intro">
+  <h1>Run the whole flow in your browser.</h1>
+  <p class="lede">This sandbox starts a private chain and a private ledger in this tab, with the same contracts and the same runner as the project. Register investors, mint, trade, then break the books and watch the gate close until the issuer signs and a fresh check agrees.</p>
+  <p class="sim-note">The tTBILL token is unbacked. Every key is a public test key. Closing the tab throws everything away. The ledger migrations are applied at build time into a snapshot, and checked again at start. The first start downloads about 20 MB and takes a few seconds.</p>
+
+  <div class="sb-boot" id="boot">
+    <button type="button" id="start">Start the sandbox</button>
+    <p class="sb-boot-status" id="boot-status" data-testid="boot-status" role="status" aria-live="polite"></p>
+    <div class="sb-fallback" id="fallback" data-testid="fallback" role="alert" hidden></div>
+  </div>
+</section>
+
+<div id="app-root"></div>
+</main>
+
+<footer>
+  <p><img src="../../site/assets/mark.svg" alt="" width="18" height="18"> Plumbline is an unaudited reference implementation. This sandbox uses an unbacked demo token and public test keys.</p>
+</footer>
+
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>

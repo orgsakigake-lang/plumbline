@@ -5,7 +5,7 @@ const banMsg = 'Floating point is banned in packages/*/src: use bigint (the only
 
 export default tseslint.config(
   { linterOptions: { reportUnusedDisableDirectives: 'error' } },
-  { ignores: ['**/node_modules/**', '**/dist/**', 'contracts/**', '.superpowers/**', '**/*.d.ts'] },
+  { ignores: ['**/node_modules/**', '**/dist/**', 'contracts/**', '.superpowers/**', '**/*.d.ts', 'site/sandbox/**', '**/test-results/**', '**/playwright-report/**'] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
