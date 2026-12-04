@@ -37,6 +37,7 @@ import {
   StaleSnapshotError,
   UnknownHolderError,
 } from './break.js';
+import { errorKind, formatErrorSnapshot, formatErrorSnapshotFailure, formatReconcileResult, formatSyncResult, type DiffPayload, type FormattedLine } from './format.js';
 import { gateLine, readGate, readGateStatus, statusReport } from './gate.js';
 import { ConfigMismatchError, ReorgDetectedError, RpcResponseError, runSync } from './indexer.js';
 import { recordErrorSnapshot, runReconcile, type ReconResult, type ReconSkipped } from './reconcile.js';
@@ -228,19 +229,19 @@ interface Ctx {
   secrets: string[];
 }
 
+function emit(io: Io, line: FormattedLine): void {
+  if (line.stream === 'out') io.out(line.text);
+  else io.err(line.text);
+}
+
 async function doSync(ctx: Ctx): Promise<number> {
   let endpoint = '<none>';
   try {
     const { client, url } = await firstWorkingClient(ctx.cfg);
     endpoint = redactRpcUrl(url);
     const r = await runSync({ db: ctx.db, client, cfg: ctx.cfg, runId: ctx.runId });
-    if (r.skipped === 'LOCKED') {
-      ctx.io.err(`sync: ${new ChainLockedError(ctx.cfg.chainId).message}`);
-      return EXIT.LOCKED;
-    }
-    if (r.skipped === 'NOTHING_TO_DO') ctx.io.out('sync: nothing to do (already at head - FINALITY_DEPTH)');
-    else ctx.io.out(`sync: indexed blocks ${r.fromBlock!.toString(10)}..${r.toBlock!.toString(10)} in ${r.batches} batch(es), ${r.entriesWritten} journal entries`);
-    return EXIT.OK;
+    emit(ctx.io, formatSyncResult(r, ctx.cfg.chainId));
+    return r.skipped === 'LOCKED' ? EXIT.LOCKED : EXIT.OK;
   } catch (err) {
     const message = sanitizeError(err, ctx.secrets);
     ctx.io.err(`sync failed: ${message}`);
@@ -255,31 +256,14 @@ async function doSync(ctx: Ctx): Promise<number> {
  * reported, never hidden, and the exit code stays 3.
  */
 async function recordSyncFailure(ctx: Ctx, err: unknown, message: string, endpoint: string): Promise<void> {
-  const kind = err instanceof Error && /^[A-Za-z0-9_]{1,64}$/.test(err.name) ? err.name : 'UnknownError';
   let r: ReconResult | ReconSkipped;
   try {
-    r = await recordErrorSnapshot({ db: ctx.db, cfg: ctx.cfg, runId: ctx.runId }, { check: 'sync', error: { kind, message }, endpoint });
+    r = await recordErrorSnapshot({ db: ctx.db, cfg: ctx.cfg, runId: ctx.runId }, { check: 'sync', error: { kind: errorKind(err), message }, endpoint });
   } catch (recordErr) {
-    ctx.io.err(`sync: could not record an ERROR snapshot: ${sanitizeError(recordErr, ctx.secrets)}`);
+    emit(ctx.io, formatErrorSnapshotFailure(sanitizeError(recordErr, ctx.secrets)));
     return;
   }
-  if ('skipped' in r) {
-    if (r.skipped === 'NO_CHECKPOINT') ctx.io.out('sync: no indexer checkpoint yet: no ERROR snapshot written (nothing to anchor it to)');
-    else ctx.io.err(`sync: could not record an ERROR snapshot: ${new ChainLockedError(ctx.cfg.chainId).message}`);
-    return;
-  }
-  ctx.io.out(`sync: ERROR snapshot ${r.snapshotId.toString(10)} at block ${r.block.toString(10)} (gate CLOSED until the next good run)`);
-}
-
-interface Diff {
-  check: string;
-  wallet?: string;
-  settlementId?: string;
-  asset?: string;
-  class?: string;
-  field: string;
-  onchain: string | null;
-  ledger: string | null;
+  emit(ctx.io, formatErrorSnapshot(r, ctx.cfg.chainId));
 }
 
 async function doReconcile(ctx: Ctx): Promise<number> {
@@ -295,25 +279,12 @@ async function doReconcile(ctx: Ctx): Promise<number> {
     else ctx.io.err('reconcile: no indexer checkpoint yet; nothing reconciled (run sync first)');
     return exitCodeFor(r);
   }
-  ctx.io.out(`reconcile: ${r.status} at block ${r.block.toString(10)} (snapshot ${r.snapshotId.toString(10)})`);
+  let payload: DiffPayload | null = null;
   if (r.status !== 'MATCH') {
-    const p = await ctx.db.query<{ diff_payload: { diffs?: Diff[]; error?: { kind: string; message: string } } | null }>(
-      'SELECT diff_payload FROM recon_snapshots WHERE snapshot_id = $1',
-      [r.snapshotId.toString(10)],
-    );
-    const payload = p.rows[0]?.diff_payload ?? null;
-    for (const d of payload?.diffs ?? []) {
-      const where = [d.wallet, d.settlementId, d.asset, d.class].filter((x) => x !== undefined).join(' ');
-      ctx.io.out(`  diff: ${d.check}${where === '' ? '' : ` ${where}`} ${d.field}: onchain=${d.onchain ?? '-'} ledger=${d.ledger ?? '-'}`);
-    }
-    // The stored error is already sanitised by the reconciler; scrub configured secrets once more anyway.
-    if (payload?.error !== undefined) {
-      let text = `${payload.error.kind}: ${payload.error.message}`;
-      for (const s of ctx.secrets) if (s !== '') text = text.split(s).join('<redacted>');
-      ctx.io.out(`  error: ${text}`);
-    }
+    const p = await ctx.db.query<{ diff_payload: DiffPayload | null }>('SELECT diff_payload FROM recon_snapshots WHERE snapshot_id = $1', [r.snapshotId.toString(10)]);
+    payload = p.rows[0]?.diff_payload ?? null;
   }
-  for (const w of r.warnings) ctx.io.out(`  warning: ${w}`);
+  for (const line of formatReconcileResult(r, payload, ctx.secrets)) ctx.io.out(line);
   return exitCodeFor(r);
 }
 

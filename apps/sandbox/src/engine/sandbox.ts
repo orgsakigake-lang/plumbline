@@ -1,13 +1,19 @@
 /// <reference types="vite/client" />
 import './buffer-global.js'; // first: the runner and ledger expect a global Buffer
-import { bigintToSafeNumber, type Config } from '@arc-dvp/core';
+import { bigintToSafeNumber, InvalidAmountError, type Config } from '@arc-dvp/core';
 import { migrateFrom, pgliteDb, PGLITE_OPTIONS, type Db, type Migration } from '@arc-dvp/ledger/browser';
 import {
+  errorKind,
+  formatErrorSnapshot,
+  formatErrorSnapshotFailure,
+  formatReconcileResult,
   formatResolutionPlan,
+  formatSyncResult,
   gateLine,
   InvalidSignatureError,
   LedgerChangedSinceMatchError,
   NotAuthorizedError,
+  NoCheckpointError,
   NothingToResolveError,
   prepareResolution,
   readGate,
@@ -17,7 +23,11 @@ import {
   runSync,
   simulateBreak,
   StaleSnapshotError,
+  UnknownHolderError,
+  type DiffPayload,
+  type FormattedLine,
   type ReconResult,
+  type ReconSkipped,
 } from '@arc-dvp/runner';
 import { PGlite } from '@electric-sql/pglite';
 import { formatUnits, getAddress, type Hex } from 'viem';
@@ -63,6 +73,8 @@ export interface Sandbox {
   letTimePass(): Promise<ActionResult>;
   view(): Promise<SandboxView>;
   reset(): Promise<void>;
+  /** Closes the ledger and drops the chain; every later call rejects. */
+  close(): Promise<void>;
 }
 
 // The ledger's own SQL files, bundled as text by Vite (and by Vitest through the same transform).
@@ -147,18 +159,26 @@ const cmd = (text: string): ActionLine => ({ text, kind: 'cmd' });
 const out = (text: string): ActionLine => ({ text, kind: 'out' });
 const ok = (text: string): ActionLine => ({ text, kind: 'ok' });
 const err = (text: string): ActionLine => ({ text, kind: 'err' });
+/** A runner line: stderr lines are shown as errors. */
+const runnerLine = (l: FormattedLine): ActionLine => (l.stream === 'err' ? err(l.text) : out(l.text));
 
 /** The runner's resolve-break refusals: shown to the visitor as a failed action, not thrown. */
 const RESOLUTION_REFUSALS = [NotAuthorizedError, NothingToResolveError, StaleSnapshotError, LedgerChangedSinceMatchError, InvalidSignatureError];
+/** simulate-break's refusals (bad amount, no checkpoint yet, holder unknown to the ledger): a failed action. */
+const BREAK_REFUSALS = [InvalidAmountError, NoCheckpointError, UnknownHolderError];
 
 export async function createSandbox(opts: SandboxOptions = {}): Promise<Sandbox> {
   const genesis = loadGenesis();
   const cfg = sandboxConfig(genesis);
   const mutex = new Mutex();
   const snapshot = await (opts.loadSnapshot ?? readSnapshotFile)(); // loaded once; reset() reuses it
-  let world = await bootWorld(genesis, snapshot);
+  let current: World | null = await bootWorld(genesis, snapshot);
+  const live = (): World => {
+    if (current === null) throw new Error('sandbox: closed');
+    return current;
+  };
 
-  const gate = async () => readGate(world.db, cfg, await world.chain.head());
+  const gate = async () => readGate(live().db, cfg, await live().chain.head());
   const gateResult = async (): Promise<ActionLine> => {
     const d = await gate();
     return d.open ? ok(gateLine(d)) : err(gateLine(d));
@@ -175,28 +195,37 @@ export async function createSandbox(opts: SandboxOptions = {}): Promise<Sandbox>
     }
   }
 
-  /** The CLI's `run`: sync then reconcile, reported as the CLI prints it. */
+  /** The CLI's `run`: sync then reconcile, printed with the runner's own formatters (format.ts). */
   async function check(): Promise<CheckResult> {
-    const { db, chain } = world;
+    const { db, chain } = live();
     const lines: ActionLine[] = [cmd('Operator · Run check (sync, then reconcile)')];
     try {
       const s = await runSync({ db, client: chain.client, cfg, runId: RUN_ID });
-      if (s.skipped === 'NOTHING_TO_DO') lines.push(out('sync: nothing to do (already at head - FINALITY_DEPTH)'));
-      else if (s.skipped === null) {
-        lines.push(out(`sync: indexed blocks ${s.fromBlock!.toString(10)}..${s.toBlock!.toString(10)} in ${s.batches} batch(es), ${s.entriesWritten} journal entries`));
-      } else throw new Error(`sync skipped: ${s.skipped}`);
+      if (s.skipped === 'LOCKED') throw new Error('sync skipped: LOCKED'); // unreachable: one connection, under the mutex
+      lines.push(runnerLine(formatSyncResult(s, cfg.chainId)));
     } catch (e) {
-      const kind = e instanceof Error ? e.name : 'UnknownError';
-      const message = e instanceof Error ? e.message : String(e);
+      // As the CLI does: report, then close the gate with an ERROR snapshot (best effort, never thrown).
+      const message = e instanceof Error ? e.message : String(e); // the sandbox holds no secrets to scrub
       lines.push(err(`sync failed: ${message}`));
-      const r = await recordErrorSnapshot({ db, cfg, runId: RUN_ID }, { check: 'sync', error: { kind, message }, endpoint: 'sandbox' });
-      if ('snapshotId' in r) lines.push(err(`sync: ERROR snapshot ${r.snapshotId.toString(10)} at block ${r.block.toString(10)} (gate CLOSED until the next good run)`));
+      let rec: ReconResult | ReconSkipped | null = null;
+      try {
+        rec = await recordErrorSnapshot({ db, cfg, runId: RUN_ID }, { check: 'sync', error: { kind: errorKind(e), message }, endpoint: 'sandbox' });
+      } catch (recordErr) {
+        lines.push(runnerLine(formatErrorSnapshotFailure(`${errorKind(recordErr)}: ${recordErr instanceof Error ? recordErr.message : String(recordErr)}`)));
+      }
+      if (rec !== null) lines.push(runnerLine(formatErrorSnapshot(rec, cfg.chainId)));
       lines.push(await gateResult());
       return { ok: false, status: 'ERROR', lines };
     }
     const r = await runReconcile({ db, cfg, runId: RUN_ID, clients: [{ client: chain.client, endpoint: 'sandbox' }] });
     if (!('snapshotId' in r)) throw new Error(`reconcile skipped: ${r.skipped}`); // unreachable: under the mutex, after a sync
-    lines.push(...(await reconcileLines(db, r)));
+    let payload: DiffPayload | null = null;
+    if (r.status !== 'MATCH') {
+      const p = await db.query<{ diff_payload: DiffPayload | null }>('SELECT diff_payload FROM recon_snapshots WHERE snapshot_id = $1', [r.snapshotId.toString(10)]);
+      payload = p.rows[0]?.diff_payload ?? null;
+    }
+    const [status, ...rest] = formatReconcileResult(r, payload);
+    lines.push(r.status === 'MATCH' ? ok(status!) : err(status!), ...rest.map(out));
     lines.push(await gateResult());
     return { ok: r.status !== 'ERROR', status: r.status, lines };
   }
@@ -204,23 +233,23 @@ export async function createSandbox(opts: SandboxOptions = {}): Promise<Sandbox>
   const sandbox: Sandbox = {
     registerKyc: (who) =>
       mutex.run(() =>
-        chainAction(`Compliance officer · Register ${NAMES[who]} (KYC)`, () => world.chain.registerIdentity(ACCOUNTS[who].address), `${NAMES[who]} is KYC-verified`),
+        chainAction(`Compliance officer · Register ${NAMES[who]} (KYC)`, () => live().chain.registerIdentity(ACCOUNTS[who].address), `${NAMES[who]} is KYC-verified`),
       ),
 
     mint: (who, amount) =>
-      mutex.run(() => chainAction(`Issuer · Mint ${tokens(amount)} to ${NAMES[who]}`, () => world.chain.mint(ACCOUNTS[who].address, amount), `minted ${tokens(amount)}`)),
+      mutex.run(() => chainAction(`Issuer · Mint ${tokens(amount)} to ${NAMES[who]}`, () => live().chain.mint(ACCOUNTS[who].address, amount), `minted ${tokens(amount)}`)),
 
     trade: (a) =>
       mutex.run(async () => {
         if (a.tokenAmount <= 0n) throw new TradeInputError('the token amount must be more than zero');
         if (a.usdcAmount <= 0n) throw new TradeInputError('the USDC amount must be more than zero');
-        const held = await world.chain.balanceOf(ACCOUNTS[a.seller].address);
+        const held = await live().chain.balanceOf(ACCOUNTS[a.seller].address);
         if (a.tokenAmount > held) throw new TradeInputError(`${NAMES[a.seller]} holds ${tokens(held)}, less than ${tokens(a.tokenAmount)}`);
         const d = await gate();
         if (!d.open) throw new GateClosedError(d.reason);
         return chainAction(
           `Settlement agent · Settle DvP: ${NAMES[a.seller]} sells ${tokens(a.tokenAmount)} to ${NAMES[a.buyer]} for ${usdc(a.usdcAmount)}`,
-          () => world.chain.settle(a),
+          () => live().chain.settle(a),
           'settled atomically',
         );
       }),
@@ -230,11 +259,18 @@ export async function createSandbox(opts: SandboxOptions = {}): Promise<Sandbox>
     breakBooks: (holder, amount) =>
       mutex.run(async () => {
         const address = ACCOUNTS[holder].address;
-        const r = await simulateBreak({ db: world.db, cfg }, { holder: address, amount });
+        const title = cmd(`Operator · Break the books: ${amount.toString(10)} tTBILL base unit(s) off ${NAMES[holder]}'s ledger balance`);
+        let r: { entryId: bigint; blockNumber: bigint };
+        try {
+          r = await simulateBreak({ db: live().db, cfg }, { holder: address, amount });
+        } catch (e) {
+          if (!BREAK_REFUSALS.some((C) => e instanceof C)) throw e;
+          return { ok: false, lines: [title, err(`simulate-break refused: ${(e as Error).message}`)] };
+        }
         return {
           ok: true,
           lines: [
-            cmd(`Operator · Break the books: ${amount.toString(10)} tTBILL base unit(s) off ${NAMES[holder]}'s ledger balance`),
+            title,
             out(`simulate-break: entry ${r.entryId.toString(10)} at block ${r.blockNumber.toString(10)}: DEBIT HOLDER_AVAILABLE ${address} / CREDIT SUSPENSE, ${amount.toString(10)} tTBILL base unit(s)`),
             await gateResult(),
           ],
@@ -243,7 +279,7 @@ export async function createSandbox(opts: SandboxOptions = {}): Promise<Sandbox>
 
     signResolution: (as, note) =>
       mutex.run(async () => {
-        const { db, chain } = world;
+        const { db, chain } = live();
         const signer = ACCOUNTS[as];
         const lines: ActionLine[] = [cmd(`${NAMES[as]} · Sign the resolution of the latest BREAK (${signer.address})`)];
         const target = await latestUnresolvedBreak(db, cfg);
@@ -276,13 +312,13 @@ export async function createSandbox(opts: SandboxOptions = {}): Promise<Sandbox>
       mutex.run(async () => {
         const sql = 'UPDATE journal_postings SET amount = amount + 1';
         const lines: ActionLine[] = [cmd(`Anyone with database access · ${sql}`)];
-        const n = await world.db.query<{ n: string }>('SELECT count(*)::text AS n FROM journal_postings');
+        const n = await live().db.query<{ n: string }>('SELECT count(*)::text AS n FROM journal_postings');
         if (n.rows[0]?.n === '0') {
           lines.push(err('the journal is empty: nothing to alter yet (run a check first)'));
           return { ok: false, lines };
         }
         try {
-          await world.db.query(sql);
+          await live().db.query(sql);
         } catch (e) {
           lines.push(err((e as Error).message));
           return { ok: false, lines };
@@ -294,19 +330,25 @@ export async function createSandbox(opts: SandboxOptions = {}): Promise<Sandbox>
     letTimePass: () =>
       mutex.run(async () => {
         const blocks = cfg.maxStalenessBlocks + 1n;
-        await world.chain.mine(bigintToSafeNumber(blocks));
-        return { ok: true, lines: [cmd(`Time · Let ${blocks.toString(10)} blocks pass`), out(`chain head is now ${(await world.chain.head()).toString(10)}`), await gateResult()] };
+        await live().chain.mine(bigintToSafeNumber(blocks));
+        return { ok: true, lines: [cmd(`Time · Let ${blocks.toString(10)} blocks pass`), out(`chain head is now ${(await live().chain.head()).toString(10)}`), await gateResult()] };
       }),
 
-    view: () => mutex.run(() => readView({ db: world.db, cfg, chain: world.chain })),
+    view: () => mutex.run(() => readView({ ...live(), cfg })),
 
     reset: () =>
       mutex.run(async () => {
+        const old = live();
         // Boot the new world first, so a failed boot leaves the old one usable.
-        const next = await bootWorld(genesis, snapshot);
-        const old = world;
-        world = next;
+        current = await bootWorld(genesis, snapshot);
         await old.pg.close();
+      }),
+
+    close: () =>
+      mutex.run(async () => {
+        const old = current;
+        current = null; // drops the chain; tevm holds no timers or handles
+        if (old !== null && !old.pg.closed) await old.pg.close();
       }),
   };
   return sandbox;
@@ -328,35 +370,4 @@ async function latestUnresolvedBreak(db: Db, cfg: Config): Promise<bigint | null
   );
   const row = r.rows[0];
   return row === undefined || row.resolved ? null : BigInt(row.snapshot_id);
-}
-
-interface StoredDiff {
-  check: string;
-  wallet?: string;
-  settlementId?: string;
-  asset?: string;
-  class?: string;
-  field: string;
-  onchain: string | null;
-  ledger: string | null;
-}
-
-/** The reconcile result as the CLI prints it (cli.ts doReconcile). */
-async function reconcileLines(db: Db, r: ReconResult): Promise<ActionLine[]> {
-  const status = `reconcile: ${r.status} at block ${r.block.toString(10)} (snapshot ${r.snapshotId.toString(10)})`;
-  const lines: ActionLine[] = [r.status === 'MATCH' ? ok(status) : err(status)];
-  if (r.status !== 'MATCH') {
-    const p = await db.query<{ diff_payload: { diffs?: StoredDiff[]; error?: { kind: string; message: string } } | null }>(
-      'SELECT diff_payload FROM recon_snapshots WHERE snapshot_id = $1',
-      [r.snapshotId.toString(10)],
-    );
-    const payload = p.rows[0]?.diff_payload ?? null;
-    for (const d of payload?.diffs ?? []) {
-      const where = [d.wallet, d.settlementId, d.asset, d.class].filter((x) => x !== undefined).join(' ');
-      lines.push(out(`  diff: ${d.check}${where === '' ? '' : ` ${where}`} ${d.field}: onchain=${d.onchain ?? '-'} ledger=${d.ledger ?? '-'}`));
-    }
-    if (payload?.error !== undefined) lines.push(out(`  error: ${payload.error.kind}: ${payload.error.message}`));
-  }
-  for (const w of r.warnings) lines.push(out(`  warning: ${w}`));
-  return lines;
 }

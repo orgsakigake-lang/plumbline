@@ -5,7 +5,7 @@
  *
  *   tsx scripts/build-ledger-snapshot.ts   (run by the package's pretest and prebuild)
  *
- * Skips the work when the snapshot is newer than every migration file and this script. createSandbox
+ * Skips the work when the snapshot is newer than every migration file, this script and PGlite's package.json. createSandbox
  * still runs migrateFrom on top of the snapshot, so a stale snapshot can never miss a migration.
  */
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
@@ -16,9 +16,11 @@ import type { Migration } from '@arc-dvp/ledger/browser';
 const MIGRATIONS_DIR = new URL('../../../packages/ledger/migrations/', import.meta.url);
 const OUT = fileURLToPath(new URL('../src/generated/ledger-snapshot.tar.gz', import.meta.url));
 const SELF = fileURLToPath(import.meta.url);
+// A PGlite upgrade can change the data-dir format: rebuild when its package changes too.
+const PGLITE_PKG = fileURLToPath(new URL('../node_modules/@electric-sql/pglite/package.json', import.meta.url));
 
 const files = (await readdir(MIGRATIONS_DIR)).filter((f) => f.endsWith('.sql')).sort();
-const inputs = [...files.map((f) => fileURLToPath(new URL(f, MIGRATIONS_DIR))), SELF];
+const inputs = [...files.map((f) => fileURLToPath(new URL(f, MIGRATIONS_DIR))), SELF, PGLITE_PKG];
 const newestInput = Math.max(...(await Promise.all(inputs.map(async (p) => (await stat(p)).mtimeMs))));
 const existing = await stat(OUT).catch(() => null);
 if (existing !== null && existing.mtimeMs > newestInput) {

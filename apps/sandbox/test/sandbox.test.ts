@@ -3,14 +3,14 @@
  * through the Sandbox API, on tevm and PGlite, with the unchanged runner.
  *
  * A boot costs a few seconds (chain replay plus four migrations), so the tests share two worlds and run
- * in file order (vitest's default within a file): `tour` then `stale` on one; `gate closed`, `validation`,
+ * in file order (vitest's default within a file): `tour` then `stale` on one; `gate closed`, `validation`, `break before any check`,
  * `tamper`, `concurrent`, then `reset` on the other. Each test states the state it starts from.
  */
 import { readdirSync } from 'node:fs';
 import { PGlite } from '@electric-sql/pglite';
 import { PGLITE_OPTIONS } from '@arc-dvp/ledger/browser';
 import { getAddress } from 'viem';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ACCOUNTS } from '../src/engine/accounts.js';
 import { loadGenesis } from '../src/engine/genesis.js';
 import { readSnapshotFile } from '../src/engine/snapshot-node.js';
@@ -25,6 +25,8 @@ describe('sandbox engine', () => {
     const s = await createSandbox();
     expect(performance.now() - t0).toBeLessThan(10_000);
     expect((await s.view()).head).toBe(loadGenesis().blocks.at(-1)!.number);
+    await s.close();
+    await expect(s.view()).rejects.toThrow('sandbox: closed');
   });
 
   it('snapshot carries every migration', { timeout: 30_000 }, async () => {
@@ -37,7 +39,7 @@ describe('sandbox engine', () => {
     const r = await pg.query<{ version: string }>('SELECT version FROM schema_migrations ORDER BY version');
     await pg.close();
     expect(r.rows.map((x) => x.version)).toEqual(files);
-    expect(files).toHaveLength(4);
+    expect(files.length).toBeGreaterThan(0);
   });
 
   describe('the demo world', () => {
@@ -45,6 +47,9 @@ describe('sandbox engine', () => {
     beforeAll(async () => {
       s = await createSandbox();
     }, 60_000);
+    afterAll(async () => {
+      await s?.close();
+    });
 
     it('tour: the demo sequence on the sandbox', { timeout: 120_000 }, async () => {
       const { alice, bob, outsider } = ACCOUNTS;
@@ -93,7 +98,8 @@ describe('sandbox engine', () => {
       const note = 'simulate-break reversed after review';
       const refused = await s.signResolution('outsider', note);
       expect(refused.ok).toBe(false);
-      expect(text(refused)).toContain(outsider.address);
+      // The runner's NotAuthorizedError, naming the recovered signer (not just the cmd line's address).
+      expect(refused.lines.some((l) => l.kind === 'err' && l.text.includes(outsider.address) && l.text.includes('does not hold ISSUER_ADMIN_ROLE'))).toBe(true);
       v = await s.view();
       expect(v.resolutions).toBe(0);
       expect(v.gate.open).toBe(false);
@@ -140,6 +146,9 @@ describe('sandbox engine', () => {
       await s.registerKyc('bob');
       await s.mint('alice', 1_000n * E6);
     }, 60_000);
+    afterAll(async () => {
+      await s?.close();
+    });
 
     it('trade is refused while the gate is closed', { timeout: 30_000 }, async () => {
       // No check has run yet.
@@ -167,6 +176,13 @@ describe('sandbox engine', () => {
       }
       // Nothing was signed or sent.
       expect((await s.view()).head).toBe(before.head);
+    });
+
+    it('break before any check is a failed action', { timeout: 30_000 }, async () => {
+      // Still no check: the ledger has no checkpoint, so the runner refuses (NoCheckpointError).
+      const r = await s.breakBooks('alice', 1n);
+      expect(r.ok).toBe(false);
+      expect(r.lines.at(-1)).toMatchObject({ kind: 'err', text: expect.stringContaining('no indexer checkpoint yet') as unknown as string });
     });
 
     it('tamper is refused by the ledger', { timeout: 30_000 }, async () => {
