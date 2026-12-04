@@ -34,10 +34,12 @@ import { formatUnits, getAddress, type Hex } from 'viem';
 import { ACCOUNTS, type Who } from './accounts.js';
 import { bootChain, ChainRevertError, type SandboxChain } from './chain.js';
 import { loadGenesis, SANDBOX_CHAIN_ID, type Genesis } from './genesis.js';
+import { GateClosedError, TradeInputError } from './errors.js';
 import { Mutex } from './mutex.js';
 import { readView, type SandboxView } from './view.js';
 
 export type { SandboxView } from './view.js';
+export { GateClosedError, TradeInputError };
 
 export interface ActionLine {
   text: string;
@@ -49,18 +51,6 @@ export interface ActionResult {
   txHash?: Hex;
 }
 export type CheckResult = ActionResult & { status: 'MATCH' | 'BREAK' | 'ERROR' };
-
-/** A trade the sandbox refuses before signing anything: a non-positive amount, or more than the seller holds. */
-export class TradeInputError extends Error {
-  override name = 'TradeInputError';
-}
-/** A trade refused because the settlement gate is CLOSED; `reason` is the runner's (readGate). */
-export class GateClosedError extends Error {
-  override name = 'GateClosedError';
-  constructor(readonly reason: string) {
-    super(`settlement gate CLOSED: ${reason}`);
-  }
-}
 
 export interface Sandbox {
   registerKyc(who: 'alice' | 'bob'): Promise<ActionResult>;
@@ -126,8 +116,11 @@ async function freshLedger(snapshot: Blob): Promise<{ pg: PGlite; db: Db }> {
 }
 
 /** Chain replay and ledger load run concurrently. */
-async function bootWorld(g: Genesis, snapshot: Blob): Promise<World> {
-  const [chain, ledger] = await Promise.all([bootChain(g), freshLedger(snapshot)]);
+async function bootWorld(g: Genesis, snapshot: Blob, onProgress?: SandboxOptions['onProgress']): Promise<World> {
+  const [chain, ledger] = await Promise.all([
+    bootChain(g).then((c) => (onProgress?.('chain'), c)),
+    freshLedger(snapshot).then((l) => (onProgress?.('ledger'), l)),
+  ]);
   return { chain, ...ledger };
 }
 
@@ -137,6 +130,8 @@ export interface SandboxOptions {
    * The browser passes its own (a Vite `?url` import plus fetch).
    */
   loadSnapshot?: () => Promise<Blob>;
+  /** Called as each half of the boot completes (the two run concurrently, so either order). */
+  onProgress?: (stage: 'chain' | 'ledger') => void;
 }
 
 // Imported lazily so the browser bundle never loads node:fs.
@@ -172,7 +167,7 @@ export async function createSandbox(opts: SandboxOptions = {}): Promise<Sandbox>
   const cfg = sandboxConfig(genesis);
   const mutex = new Mutex();
   const snapshot = await (opts.loadSnapshot ?? readSnapshotFile)(); // loaded once; reset() reuses it
-  let current: World | null = await bootWorld(genesis, snapshot);
+  let current: World | null = await bootWorld(genesis, snapshot, opts.onProgress);
   const live = (): World => {
     if (current === null) throw new Error('sandbox: closed');
     return current;
