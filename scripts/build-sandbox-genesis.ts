@@ -8,7 +8,7 @@
  * Needs Anvil and Foundry (contracts/ built). Block layout varies between recordings (forge batches
  * transactions differently), so the raw transactions are never compared.
  */
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -47,7 +47,25 @@ async function record(): Promise<GenesisFile> {
   const port = await freePort();
   const rpc = `http://127.0.0.1:${port}`;
   const anvil = spawn('anvil', ['--port', String(port), '--chain-id', String(SANDBOX_CHAIN_ID), '--silent'], { stdio: 'ignore' });
+  const spawnFailed = new Promise<never>((_, reject) => {
+    anvil.once('error', (err: NodeJS.ErrnoException) =>
+      reject(new Error(err.code === 'ENOENT' ? 'anvil not found on PATH: install Foundry (https://getfoundry.sh)' : `anvil failed to start: ${err.message}`)),
+    );
+  });
+  spawnFailed.catch(() => undefined); // surfaced through the race below
   try {
+    return await Promise.race([spawnFailed, recordOn(anvil, rpc)]);
+  } finally {
+    if (anvil.exitCode === null && anvil.signalCode === null && anvil.pid !== undefined) {
+      const exited = new Promise((r) => anvil.once('exit', r));
+      anvil.kill('SIGTERM');
+      await Promise.race([exited, new Promise((r) => setTimeout(r, 5000))]);
+    }
+  }
+}
+
+async function recordOn(anvil: ChildProcess, rpc: string): Promise<GenesisFile> {
+  {
     const client = createPublicClient({ transport: http(rpc) });
     for (let i = 0; ; i++) {
       try {
@@ -90,12 +108,6 @@ async function record(): Promise<GenesisFile> {
       deploymentBlock: d.deploymentBlock.toString(),
       mockUsdcAbi,
     };
-  } finally {
-    if (anvil.exitCode === null) {
-      const exited = new Promise((r) => anvil.once('exit', r));
-      anvil.kill('SIGTERM');
-      await exited;
-    }
   }
 }
 

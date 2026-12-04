@@ -21,8 +21,8 @@ function hex(v: unknown, what: string): Hex {
   return v;
 }
 function addr(v: unknown, what: string): Address {
-  if (typeof v !== 'string' || !isAddress(v, { strict: false })) fail(what);
-  return getAddress(v);
+  if (typeof v !== 'string' || !isAddress(v, { strict: false }) || getAddress(v) !== v) fail(`${what} (not a checksummed address)`);
+  return v;
 }
 
 /** Validates an untrusted parsed JSON value and returns the typed genesis (addresses checksummed). */
@@ -36,21 +36,28 @@ export function parseGenesis(input: unknown): Genesis {
   if (!Array.isArray(mockUsdcAbi)) fail('mockUsdcAbi');
   const pick = <T>(src: Record<string, unknown>, f: (v: unknown, w: string) => T): Record<AddressKey, T> =>
     Object.fromEntries(ADDRESS_KEYS.map((k) => [k, f(src[k], k)])) as Record<AddressKey, T>;
+  const parsedBlocks = blocks.map((b: unknown, i) => {
+    if (!isRecord(b) || !Array.isArray(b['rawTransactions'])) fail(`blocks[${i}]`);
+    return {
+      number: big(b['number'], `blocks[${i}].number`),
+      timestamp: big(b['timestamp'], `blocks[${i}].timestamp`),
+      rawTransactions: b['rawTransactions'].map((t, j) => hex(t, `blocks[${i}].rawTransactions[${j}]`)),
+    };
+  });
+  parsedBlocks.forEach((b, i) => {
+    const prev = parsedBlocks[i - 1];
+    if (prev !== undefined && b.number <= prev.number) fail('blocks (numbers must be strictly ascending)');
+  });
+  const deploymentBlock = big(input['deploymentBlock'], 'deploymentBlock');
+  if (deploymentBlock > parsedBlocks[parsedBlocks.length - 1]!.number) fail('deploymentBlock (after the last block)');
   return {
     chainId: SANDBOX_CHAIN_ID,
     multicall3Code: hex(input['multicall3Code'], 'multicall3Code'),
     fundedAccounts: fundedAccounts.map((a, i) => addr(a, `fundedAccounts[${i}]`)),
-    blocks: blocks.map((b: unknown, i) => {
-      if (!isRecord(b) || !Array.isArray(b['rawTransactions'])) fail(`blocks[${i}]`);
-      return {
-        number: big(b['number'], `blocks[${i}].number`),
-        timestamp: big(b['timestamp'], `blocks[${i}].timestamp`),
-        rawTransactions: b['rawTransactions'].map((t, j) => hex(t, `blocks[${i}].rawTransactions[${j}]`)),
-      };
-    }),
+    blocks: parsedBlocks,
     addresses: pick(addresses, addr),
     codeHashes: pick(codeHashes, hex),
-    deploymentBlock: big(input['deploymentBlock'], 'deploymentBlock'),
+    deploymentBlock,
     mockUsdcAbi: mockUsdcAbi as Abi,
   };
 }
