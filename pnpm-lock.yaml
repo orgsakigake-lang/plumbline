@@ -36,6 +36,12 @@ importers:
         specifier: ^3.0.0
         version: 3.2.7(@types/node@22.20.7)(tsx@4.23.15)
 
+  apps/sandbox:
+    dependencies:
+      viem:
+        specifier: ^2.21.0
+        version: 2.58.8(typescript@5.9.3)
+
   packages/core:
     dependencies:
       viem:

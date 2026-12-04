@@ -89,6 +89,8 @@ jobs:
       - run: forge build
         working-directory: contracts
       - run: pnpm abis && git diff --exit-code packages/core/src/abis.ts
+      # Sandbox genesis drift: addresses, deploymentBlock and runtime-code hashes must match a fresh Deploy.s.sol recording.
+      - run: pnpm sandbox:genesis --check
       - run: pnpm -F @arc-dvp/runner test:int
       # The one-command local demo (its own Postgres via docker compose on 127.0.0.1:5433, its own Anvil).
       - name: 'Local demo; the last line must be "gate: OPEN"'

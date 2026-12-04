@@ -9,7 +9,8 @@
     "test": "pnpm -r test",
     "abis": "pnpm -F @arc-dvp/core abis",
     "runner": "node packages/runner/bin/runner.mjs",
-    "probe": "tsx scripts/arc-probe.ts"
+    "probe": "tsx scripts/arc-probe.ts",
+    "sandbox:genesis": "tsx scripts/build-sandbox-genesis.ts"
   },
   "devDependencies": {
     "@eslint/js": "^9.0.0",
