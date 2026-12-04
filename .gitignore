@@ -7,3 +7,4 @@ dist
 .superpowers
 contracts/deployments/31337.json
 contracts/deployments/*.pending.json
+apps/sandbox/src/generated/ledger-snapshot.tar.gz
