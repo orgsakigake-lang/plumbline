@@ -8,6 +8,9 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "viem": "^2.21.0"
+    "@arc-dvp/core": "workspace:*",
+    "tevm": "1.0.0-rc.151",
+    "viem": "^2.21.0",
+    "zod": "^4.1.11"
   }
 }
