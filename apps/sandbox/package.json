@@ -8,6 +8,9 @@
     "pretest": "tsx scripts/build-ledger-snapshot.ts",
     "test": "vitest run",
     "prebuild": "tsx scripts/build-ledger-snapshot.ts",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test:e2e": "playwright test",
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
@@ -21,6 +24,7 @@
     "zod": "^4.1.11"
   },
   "devDependencies": {
+    "@playwright/test": "1.65.2",
     "tsx": "^4.23.15",
     "vite": "^7.3.8"
   }
