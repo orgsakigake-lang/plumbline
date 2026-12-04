@@ -19,8 +19,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm typecheck
-      # packages/ledger needs PostgreSQL: it runs in the ledger job.
-      - run: pnpm -r --filter '!@arc-dvp/ledger' test
+      # packages/ledger needs PostgreSQL: it runs in the ledger job. apps/sandbox has its own job.
+      - run: pnpm -r --filter '!@arc-dvp/ledger' --filter '!@arc-dvp/sandbox' test
   ledger:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
@@ -100,6 +100,21 @@ jobs:
         run: |
           scripts/demo-local.sh | tee demo.log
           test "$(tail -n 1 demo.log)" = "gate: OPEN"
+  sandbox:
+    # In-browser sandbox: unit tests (pretest builds the PGlite ledger snapshot) and the Playwright tour.
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm -F @arc-dvp/sandbox test
+      - run: pnpm -F @arc-dvp/sandbox exec playwright install --with-deps chromium
+      - run: pnpm -F @arc-dvp/sandbox test:e2e
   contracts:
     # No public RPC here: the Arc Testnet fork test runs in the nightly arc-fork job instead.
     if: github.event_name != 'schedule'

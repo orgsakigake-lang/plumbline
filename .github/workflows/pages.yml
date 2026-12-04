@@ -1,10 +1,10 @@
-# Publishes the static landing page in site/ to GitHub Pages.
+# Publishes the static landing page in site/ to GitHub Pages, with the in-browser sandbox built into site/sandbox/.
 # Needs Pages enabled for the repository with "GitHub Actions" as the source.
 name: pages
 on:
   push:
     branches: [main]
-    paths: ['site/**', '.github/workflows/pages.yml']
+    paths: ['site/**', 'apps/sandbox/**', 'packages/**', 'pnpm-lock.yaml', '.github/workflows/pages.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -21,6 +21,14 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # prebuild generates the PGlite ledger snapshot (Node and the workspace only).
+      - run: pnpm -F @arc-dvp/sandbox build
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

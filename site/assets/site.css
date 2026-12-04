@@ -210,6 +210,19 @@ tbody th { font-weight: 620; white-space: nowrap; }
 .steps pre { background: var(--term-bg); color: var(--term-fg); padding: 10px 14px; border-radius: 3px; font-size: 13.5px; overflow-x: auto; margin: 0; }
 
 .doc { font-weight: 620; }
+.cta { margin: 22px 0 0; }
+.cta-link {
+  display: inline-block;
+  font-size: 15px;
+  font-weight: 560;
+  padding: 10px 16px;
+  border-radius: 3px;
+  border: 1.5px solid var(--slate);
+  background: var(--slate);
+  color: #fff;
+  text-decoration: none;
+}
+.cta-link:hover { background: #26394d; }
 
 footer { border-top: 1px solid var(--rule); padding: 28px var(--pad) 48px; color: var(--slate-2); font-size: 14px; }
 footer p { max-width: none; display: flex; align-items: center; gap: 8px; }
