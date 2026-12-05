@@ -137,7 +137,7 @@ gate: OPEN</pre>
     <h3>The gate right now</h3>
     <p class="gate" id="live-gate" role="status" aria-live="polite"><strong>Checking</strong><span>Reading the last check and the chain head.</span></p>
     <dl class="facts" id="live-facts" hidden></dl>
-    <p class="sim-note">The hourly check writes its result to a public file. This page reads that file, then asks Arc's public RPC for the current block from your browser, so a check that has gone stale shows as closed. <a href="https://github.com/orgsakigake-lang/plumbline/actions/workflows/sync-reconcile.yml">Every run is public.</a></p>
+    <p class="sim-note">A scheduled check (an hourly cron that GitHub's scheduler often runs hours late) writes its result to a public file. This page reads that file, then asks Arc's public RPC for the current block from your browser, so a check that has gone stale shows as closed. <a href="https://github.com/orgsakigake-lang/plumbline/actions/workflows/sync-reconcile.yml">Every run is public.</a></p>
   </div>
   <p class="lead-in" id="deploy-intro">The contracts are not deployed yet. This section fills in from the deployment record once they are.</p>
   <div class="table-wrap">
@@ -186,7 +186,7 @@ pnpm runner gate</pre></li>
       <li>The token is not backed, redeemable or offered to anyone.</li>
       <li>The database credential is a trust root: whoever holds it can write any row the triggers allow.</li>
       <li>There is no API or operations console yet. The runner is a command line.</li>
-      <li>The hourly reconcile depends on GitHub's best-effort scheduler. If it runs late, the gate reads closed.</li>
+      <li>The reconcile runs on GitHub's best-effort scheduler, which in practice starts it every few hours rather than every hour. If no check lands within the staleness limit (about 20 hours), the gate reads closed.</li>
     </ul>
   </div>
   <div>

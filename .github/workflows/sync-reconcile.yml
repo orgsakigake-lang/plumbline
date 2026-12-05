@@ -1,5 +1,5 @@
 name: sync-reconcile
-# Hourly indexer + reconciler run against the configured chain and the Neon database: `pnpm runner run`
+# Scheduled (hourly cron; GitHub runs it best-effort, often hours late) indexer + reconciler run against the configured chain and the Neon database: `pnpm runner run`
 # (sync, then reconcile; one recon_snapshots row per successful run). The result is then published as one
 # public JSON document (status.json on the `status` branch), which the landing page reads.
 on:
