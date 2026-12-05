@@ -195,7 +195,7 @@ The workflow `.github/workflows/sync-reconcile.yml` reads exactly these names:
 | `START_BLOCK` | variable | `deploymentBlock` | `contracts/deployments/5042002.json` |
 | `FINALITY_DEPTH` | variable | `2` | a conservative choice, not a measured value |
 | `LOG_RANGE_SIZE` | variable | `2000` | measured: in the probe a single `getLogs` over 2,000 blocks was accepted for both emitters with no refusal (`getLogsRequests` in `arc-testnet-probe.json`; the largest accepted range equals the largest tried, so this is a safe value, not a discovered limit). Lower it if the RPC ever refuses |
-| `MAX_STALENESS_BLOCKS` | variable | `20000` | Arc Testnet's block time was about 0.5 s when measured, so an hour is about 7,000 blocks; 20,000 tolerates a late or skipped hourly run |
+| `MAX_STALENESS_BLOCKS` | variable | `150000` | Arc Testnet's block time is about 0.5 s, so an hour is about 7,000 blocks. GitHub's scheduler has left gaps of about 7 hours between the hourly runs, so 150,000 (about 20 hours) tolerates late runs; a stopped schedule still closes the gate |
 
 The workflow sets `DB_DRIVER=neon` itself.
 
@@ -351,7 +351,7 @@ gh workflow run sync-reconcile.yml
 gh run watch
 ```
 
-Success: the run finishes green; `pnpm runner gate` (locally) shows `gate: OPEN` and a new `MATCH` snapshot exists. The cron (`17 * * * *`) then runs hourly. Exit 4 is reported as a notice, not a failure.
+Success: the run finishes green; `pnpm runner gate` (locally) shows `gate: OPEN` and a new `MATCH` snapshot exists. The cron (`17 * * * *`) then asks for an hourly run; GitHub's scheduler is best-effort and often starts it hours late. Exit 4 is reported as a notice, not a failure.
 If it fails: open the failing step's log (it prints only sanitised, line-oriented output). An empty `${{ vars.X }}` surfaces as `invalid configuration: X: missing`: set the variable (step 9). A `DATABASE_URL` pointing at the pooled host surfaces as lock or connection errors: replace the secret with the direct string.
 
 ## 18. The public demo on testnet: `simulate-break` and `resolve-break`
@@ -386,7 +386,7 @@ pnpm runner gate                 # expect: gate: OPEN
 ```
 
 Success: the BREAK run exits 2 and names alice (chain balance vs ledger one unit lower); `resolve-break` prints `resolve-break: resolution <id> for snapshot <SNAP> signed by <issuer address> (ISSUER_ADMIN_ROLE); reversing entry <id>`; the next `run` is `MATCH` (exit 0) and `gate` is `OPEN`.
-If it fails: a signature that recovers to an address without `ISSUER_ADMIN_ROLE` is refused and nothing is written (sign again with `--account issuer`). If the ledger changed between steps a and c (for example the hourly workflow ran and added a snapshot, or another adjustment was posted), the signature no longer matches: repeat from step a. While the BREAK is open the hourly workflow run exits 2 and shows red: that is the demo. Resolve it before leaving the repository unattended. Never run `simulate-break` on mainnet (the CLI refuses it without an explicit flag; do not pass it).
+If it fails: a signature that recovers to an address without `ISSUER_ADMIN_ROLE` is refused and nothing is written (sign again with `--account issuer`). If the ledger changed between steps a and c (for example the scheduled workflow ran and added a snapshot, or another adjustment was posted), the signature no longer matches: repeat from step a. While the BREAK is open each scheduled workflow run exits 2 and shows red: that is the demo. Resolve it before leaving the repository unattended. Never run `simulate-break` on mainnet (the CLI refuses it without an explicit flag; do not pass it).
 
 ## 19. The signing probe (one 1-wei transfer)
 
