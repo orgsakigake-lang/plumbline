@@ -1,0 +1,1 @@
+{"chainId":5042002,"gate":"OPEN","reason":null,"head":"75746972","maxStalenessBlocks":"150000","latest":{"snapshotId":"8","status":"MATCH","block":"75746865"},"generatedAt":"2026-12-05T13:51:18Z","runId":"47527124574","trigger":"workflow_dispatch"}
