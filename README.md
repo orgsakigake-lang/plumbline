@@ -137,3 +137,7 @@ What does exist: a read-only probe of the live testnet (`pnpm probe`, `scripts/a
 - **Every USDC and native `Transfer` log is downloaded.** The indexer fetches all `Transfer` logs of USDC and of the native-transfer emitter in each range (no topic filter) and drops the irrelevant ones. That is fine at testnet volume; the planned optimisation is to filter the native logs by the settlement address topic and to take the USDC legs from settlement transactions only.
 - **Resolution signatures are EOA-only and narrowly bound.** A resolution is bound to the chain id, the role registry, the snapshot id, the note and the adjustment hash, but not to a specific database or to the snapshot's content (its diffs). ERC-1271 (Safe) signers are not supported.
 - **The later HTTP API must share the lock.** Every API transaction that writes ledger or snapshot rows must take `pg_try_advisory_xact_lock(chain_id)` (the same lock space as the runner's per-chain session lock) and fail closed when it cannot.
+
+## License
+
+[Apache License 2.0](LICENSE). The licence covers the code only: it grants no rights in the Plumbline name or logo, and nothing here is an offer of securities.
